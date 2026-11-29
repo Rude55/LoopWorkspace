@@ -1,0 +1,79 @@
+From d2af20927e14cab04db964b0443bf2aa4f1d3514 Mon Sep 17 00:00:00 2001
+From: Rude55 <147969775+Rude55@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 11:16:37 +0100
+Subject: [PATCH] Auto-Bolus-Sperre: 60 min nach Wert unter 50 mg/dL nur
+ Temp-Basal
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01N8jNL4sgYGSeKEwzNz5c4d
+---
+ Loop/Managers/LoopDataManager.swift | 25 ++++++++++++++++++++++++-
+ 1 file changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index 726feb07..3de93c96 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -67,6 +67,12 @@ final class LoopDataManager {
+ 
+     private var timeBasedDoseApplicationFactor: Double = 1.0
+ 
++    // Custom (Rude55): Auto-Bolus-Sperre nach schwerem Tief.
++    // War in den letzten 60 min ein Wert unter 50 mg/dL, dosiert Loop wie bei "Nur temporäre Basalrate".
++    private static let severeLowThresholdMgdL: Double = 50
++    private static let severeLowAutoBolusLockout = TimeInterval(minutes: 60)
++    private var lastSevereLowGlucoseDate: Date?
++
+     private var insulinOnBoard: InsulinValue?
+     
+     private var liveActivityManager: LiveActivityManagerProxy?
+@@ -988,6 +994,7 @@ extension LoopDataManager {
+         // Fetch glucose effects as far back as we want to make retroactive analysis and historical glucose for dosing decision
+         var historicalGlucose: [HistoricalGlucoseValue]?
+         var latestGlucoseDate: Date?
++        var latestSevereLowDate: Date?
+         updateGroup.enter()
+         glucoseStore.getGlucoseSamples(start: min(historicalGlucoseStartDate, inputDataRecencyStartDate), end: nil) { (result) in
+             switch result {
+@@ -998,6 +1005,10 @@ extension LoopDataManager {
+             case .success(let samples):
+                 historicalGlucose = samples.filter { $0.startDate >= historicalGlucoseStartDate }.map { HistoricalGlucoseValue(startDate: $0.startDate, quantity: $0.quantity) }
+                 latestGlucoseDate = samples.last?.startDate
++                // Custom (Rude55): letzten Wert unter 50 mg/dL im Fenster merken (Fenster = 2 h, reicht für 60 min Sperre)
++                latestSevereLowDate = samples.last(where: {
++                    $0.quantity.doubleValue(for: .milligramsPerDeciliter) < LoopDataManager.severeLowThresholdMgdL
++                })?.startDate
+             }
+             updateGroup.leave()
+         }
+@@ -1009,6 +1020,9 @@ extension LoopDataManager {
+             return (dosingDecision, .missingDataError(.glucose))
+         }
+ 
++        // Custom (Rude55): nur bei erfolgreichem Abruf aktualisieren
++        lastSevereLowGlucoseDate = latestSevereLowDate
++
+         let retrospectiveStart = lastGlucoseDate.addingTimeInterval(-type(of: retrospectiveCorrection).retrospectionInterval)
+ 
+         let earliestEffectDate = Date(timeInterval: .hours(-24), since: now())
+@@ -1815,7 +1829,16 @@ extension LoopDataManager {
+             let automaticDosingIOBLimit = maxBolus! * 2.0
+             let iobHeadroom = automaticDosingIOBLimit - self.insulinOnBoard!.value
+ 
+-            switch settings.automaticDosingStrategy {
++            // Custom (Rude55): nach einem Wert unter 50 mg/dL für 60 min keine Auto-Boli, nur Temp-Basal
++            var effectiveDosingStrategy = settings.automaticDosingStrategy
++            if effectiveDosingStrategy == .automaticBolus,
++               let severeLowDate = lastSevereLowGlucoseDate,
++               now().timeIntervalSince(severeLowDate) < LoopDataManager.severeLowAutoBolusLockout {
++                effectiveDosingStrategy = .tempBasalOnly
++                self.logger.default("Auto-Bolus gesperrt: Wert unter %.0f mg/dL um %{public}@", LoopDataManager.severeLowThresholdMgdL, String(describing: severeLowDate))
++            }
++
++            switch effectiveDosingStrategy {
+             case .automaticBolus:
+                 let volumeRounder = { (_ units: Double) in
+                     return self.delegate?.roundBolusVolume(units: units) ?? units
+-- 
+2.43.0
+
