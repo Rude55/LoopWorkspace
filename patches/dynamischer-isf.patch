@@ -1,0 +1,214 @@
+From 35692645132009c8c249a9d4c03d289cee700f91 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Mon, 30 Nov 2026 17:54:09 +0100
+Subject: [PATCH] Dynamischer ISF bei Dauerhoch: 07-22 Uhr ab 180 mg/dL bis -25
+ % (ab 280), nur wenn der Wert nicht faellt
+
+Bremsen: kein Wert <= 70 in den letzten 2 h, kein Override mit weniger Insulin,
+IOB unter 15 IE, hoechstens 20 g aktive KH. Skaliert nur die ausstehende
+Insulinwirkung und den ISF fuer neue Dosen; vergangene Wirkung bleibt unveraendert.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01N8jNL2UM2ybxUu1abH7a3V
+---
+ Loop/Loop/Managers/LoopDataManager.swift | 142 ++++++++++++++++++++++-
+ 1 file changed, 138 insertions(+), 4 deletions(-)
+
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index c9aef28..c7222d3 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -58,6 +58,10 @@ final class LoopDataManager {
+ 
+     lazy private var cancellables = Set<AnyCancellable>()
+ 
++    // Custom (Rude55): Dynamischer ISF bei Dauerhoch. 1.0 = normal, < 1.0 = Insulin wirkt schwächer als im Profil.
++    // Wird in jedem Loop-Zyklus in update() neu berechnet (siehe "Dynamischer ISF" weiter unten).
++    private var dynamischerISFFaktor: Double = 1.0
++
+     // References to registered notification center observers
+     private var notificationObservers: [Any] = []
+     
+@@ -586,6 +590,123 @@ extension LoopDataManager {
+ }
+ 
+ 
++// MARK: - Custom (Rude55): Dynamischer ISF bei Dauerhoch
++//
++// Steht der Wert tagsüber hoch und fällt nicht, rechnet Loop damit, dass Insulin schwächer wirkt als im Profil:
++// - die noch ausstehende Wirkung des aktiven Insulins wird kleiner vorhergesagt
++// - neue Dosen werden mit einem stärkeren ISF berechnet (z. B. 18 statt 24)
++// Dadurch gibt Loop mehr Insulin. Sobald der Wert fällt oder unter die Schwelle kommt, gilt wieder der normale ISF
++// und Loop bremst von selbst.
++extension LoopDataManager {
++
++    private enum DynamischerISF {
++        static let startStunde = 7                          // aktiv ab 07:00 ...
++        static let endStunde = 22                           // ... bis 22:00 (Ortszeit)
++        static let schwelle: Double = 180                   // ab diesem Wert (mg/dL)
++        static let vollAb: Double = 280                     // ab hier volle Verstärkung
++        static let minFaktor = 0.75                         // ISF höchstens -25 % (24 -> 18)
++        static let trendFenster = TimeInterval(minutes: 30) // Vergleich mit dem Wert vor 30 min
++        static let maxAbfall: Double = 15                   // in 30 min um 15 mg/dL gefallen -> aus (darüber stufenlos)
++        static let tiefGrenze: Double = 70                  // Wert <= 70 in den letzten 2 h -> aus
++        static let maxIOB = 15.0                            // ab 15 IE aktivem Insulin -> aus
++        static let maxCOB = 20.0                            // mehr als 20 g aktive KH -> aus
++    }
++
++    /// 1.0 = normaler ISF, 0.75 = ISF um 25 % stärker
++    fileprivate func berechneDynamischenISFFaktor(historicalGlucose: [HistoricalGlucoseValue]) -> Double {
++        let unit = HKUnit.milligramsPerDeciliter
++        let jetzt = now()
++
++        // nur tagsüber
++        let stunde = Calendar.current.component(.hour, from: jetzt)
++        guard stunde >= DynamischerISF.startStunde, stunde < DynamischerISF.endStunde else {
++            return 1.0
++        }
++
++        // aktueller Wert vorhanden, nicht älter als 15 min, ab Schwelle
++        guard let letzter = historicalGlucose.last,
++              jetzt.timeIntervalSince(letzter.startDate) <= LoopCoreConstants.inputDataRecencyInterval
++        else {
++            return 1.0
++        }
++        let wert = letzter.quantity.doubleValue(for: unit)
++        guard wert >= DynamischerISF.schwelle else {
++            return 1.0
++        }
++
++        // kein Tief in den letzten 2 h (Anstieg nach Tiefbehandlung nicht verstärken)
++        guard !historicalGlucose.contains(where: { $0.quantity.doubleValue(for: unit) <= DynamischerISF.tiefGrenze }) else {
++            return 1.0
++        }
++
++        // Trend: Wert von vor ca. 30 min muss vorhanden sein
++        let vergleichsZeitpunkt = letzter.startDate.addingTimeInterval(-DynamischerISF.trendFenster)
++        guard let frueher = historicalGlucose.last(where: { $0.startDate <= vergleichsZeitpunkt }),
++              vergleichsZeitpunkt.timeIntervalSince(frueher.startDate) <= TimeInterval(minutes: 10)
++        else {
++            return 1.0
++        }
++        // steigt oder bleibt gleich: 1.0, fällt: stufenlos weniger, ab 15 mg/dL in 30 min: 0
++        let aenderung = wert - frueher.quantity.doubleValue(for: unit)
++        let trendGewicht = min(max((aenderung + DynamischerISF.maxAbfall) / DynamischerISF.maxAbfall, 0), 1)
++        guard trendGewicht > 0 else {
++            return 1.0
++        }
++
++        // nicht bei Overrides mit weniger Insulin (Sport, Hoch-Override)
++        if let override = settings.scheduleOverride,
++           override.isActive(at: jetzt),
++           (override.settings.insulinNeedsScaleFactor ?? 1.0) < 1.0 {
++            return 1.0
++        }
++
++        // Deckel für aktives Insulin
++        guard let iob = insulinOnBoard?.value, iob < DynamischerISF.maxIOB else {
++            return 1.0
++        }
++
++        // nicht direkt nach dem Essen, solange noch viele KH aktiv sind
++        guard let cob = carbsOnBoard?.value, cob <= DynamischerISF.maxCOB else {
++            return 1.0
++        }
++
++        // 180 -> 1.0, 280 und mehr -> 0.75, dazwischen linear
++        let hoehenAnteil = min(max((wert - DynamischerISF.schwelle) / (DynamischerISF.vollAb - DynamischerISF.schwelle), 0), 1)
++        return 1.0 - (1.0 - DynamischerISF.minFaktor) * hoehenAnteil * trendGewicht
++    }
++
++    /// Skaliert die Wirkung einer Insulin-Effektkurve ab `referenz` (letzter Glukosewert) mit dem dynamischen Faktor.
++    /// Bereits vergangene Wirkung bleibt unverändert, damit KH-Aufnahme und Retrospektive Korrektur nicht verfälscht werden.
++    fileprivate func skaliereInsulinEffekt(_ effekt: [GlucoseEffect], nach referenz: Date) -> [GlucoseEffect] {
++        let faktor = dynamischerISFFaktor
++        guard faktor < 1.0, let ersterWert = effekt.first else {
++            return effekt
++        }
++        let unit = HKUnit.milligramsPerDeciliter
++        let basis = (effekt.last(where: { $0.startDate <= referenz }) ?? ersterWert).quantity.doubleValue(for: unit)
++        return effekt.map { (wert: GlucoseEffect) -> GlucoseEffect in
++            guard wert.startDate > referenz else {
++                return wert
++            }
++            let skaliert = basis + (wert.quantity.doubleValue(for: unit) - basis) * faktor
++            return GlucoseEffect(startDate: wert.startDate, quantity: HKQuantity(unit: unit, doubleValue: skaliert))
++        }
++    }
++
++    /// ISF-Plan mit dem dynamischen Faktor (kleinerer ISF = mehr Insulin pro mg/dL)
++    fileprivate func skaliereISFPlan(_ plan: InsulinSensitivitySchedule) -> InsulinSensitivitySchedule {
++        let faktor = dynamischerISFFaktor
++        guard faktor < 1.0 else {
++            return plan
++        }
++        let eintraege: [RepeatingScheduleValue<Double>] = plan.items.map { eintrag in
++            eintrag.map { (wert: Double) -> Double in wert * faktor }
++        }
++        return InsulinSensitivitySchedule(unit: plan.unit, dailyItems: eintraege, timeZone: plan.timeZone) ?? plan
++    }
++}
++
++
+ // MARK: - Intake
+ extension LoopDataManager {
+     /// Adds and stores glucose samples
+@@ -1137,6 +1258,15 @@ extension LoopDataManager {
+ 
+         _ = updateGroup.wait(timeout: .distantFuture)
+ 
++        // Custom (Rude55): Faktor für den dynamischen ISF in diesem Zyklus festlegen
++        let neuerISFFaktor = berechneDynamischenISFFaktor(historicalGlucose: historicalGlucose ?? [])
++        if neuerISFFaktor != dynamischerISFFaktor {
++            logger.default("Dynamischer ISF: Faktor %.2f (vorher %.2f)", neuerISFFaktor, dynamischerISFFaktor)
++            dynamischerISFFaktor = neuerISFFaktor
++            // Vorhersage und Empfehlung mit dem neuen Faktor neu rechnen
++            predictedGlucose = nil
++        }
++
+         if retrospectiveGlucoseDiscrepancies == nil {
+             do {
+                 try updateRetrospectiveGlucoseEffect()
+@@ -1317,7 +1447,8 @@ extension LoopDataManager {
+             }
+ 
+             if let insulinEffect = computationInsulinEffect {
+-                effects.append(insulinEffect)
++                // Custom (Rude55): ausstehende Insulinwirkung mit dynamischem ISF skalieren
++                effects.append(skaliereInsulinEffekt(insulinEffect, nach: glucose.startDate))
+             }
+ 
+             if let potentialBolus = potentialBolus {
+@@ -1330,7 +1461,8 @@ extension LoopDataManager {
+                 let bolusEffect = [potentialBolus]
+                     .glucoseEffects(insulinModelProvider: doseStore.insulinModelProvider, longestEffectDuration: doseStore.longestEffectDuration, insulinSensitivity: sensitivity)
+                     .filterDateRange(nextEffectDate, nil)
+-                effects.append(bolusEffect)
++                // Custom (Rude55): auch der geplante Bolus wirkt mit dynamischem ISF
++                effects.append(skaliereInsulinEffekt(bolusEffect, nach: glucose.startDate))
+             }
+         }
+ 
+@@ -1539,7 +1671,8 @@ extension LoopDataManager {
+         guard let glucoseTargetRange = settings.effectiveGlucoseTargetRangeSchedule(presumingMealEntry: potentialCarbEntry != nil) else {
+             throw LoopError.configurationError(.glucoseTargetRangeSchedule)
+         }
+-        guard let insulinSensitivity = insulinSensitivityScheduleApplyingOverrideHistory else {
++        // Custom (Rude55): ISF für die Bolus-Empfehlung mit dynamischem Faktor
++        guard let insulinSensitivity = insulinSensitivityScheduleApplyingOverrideHistory.map({ self.skaliereISFPlan($0) }) else {
+             throw LoopError.configurationError(.insulinSensitivitySchedule)
+         }
+         guard let maxBolus = settings.maximumBolus else {
+@@ -1733,7 +1866,8 @@ extension LoopDataManager {
+             errors.append(.configurationError(.basalRateSchedule))
+         }
+ 
+-        let insulinSensitivity = insulinSensitivityScheduleApplyingOverrideHistory
++        // Custom (Rude55): ISF für die automatische Dosierung mit dynamischem Faktor
++        let insulinSensitivity = insulinSensitivityScheduleApplyingOverrideHistory.map { self.skaliereISFPlan($0) }
+         if insulinSensitivity == nil {
+             errors.append(.configurationError(.insulinSensitivitySchedule))
+         }
+-- 
+2.43.0
+
