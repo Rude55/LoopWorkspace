@@ -1,7 +1,7 @@
 From 2e946b732cdb22660a8d0b844b52435595074a4c Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Sun, 29 Nov 2026 21:25:55 +0100
-Subject: [PATCH] Auto-Bolus-Sperre: 60 min nach Wert <= 60 mg/dL nur
+Subject: [PATCH] Auto-Bolus-Sperre: 60 min nach Wert <= 65 mg/dL nur
  Temp-Basal, Mahlzeit ab 50 g hebt sie auf
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -19,9 +19,9 @@ index c9aef28..3cc180c 100644
      private var timeBasedDoseApplicationFactor: Double = 1.0
  
 +    // Custom (Rude55): Auto-Bolus-Sperre nach schwerem Tief.
-+    // War in den letzten 60 min ein Wert von 60 mg/dL oder tiefer, dosiert Loop wie bei "Nur temporäre Basalrate".
++    // War in den letzten 60 min ein Wert von 65 mg/dL oder tiefer, dosiert Loop wie bei "Nur temporäre Basalrate".
 +    // Ausnahme: Mahlzeit ab 50 g (KH-Einträge ab 30 min vor dem Tief zusammengezählt) -> Sperre endet.
-+    private static let severeLowThresholdMgdL: Double = 60
++    private static let severeLowThresholdMgdL: Double = 65
 +    private static let severeLowAutoBolusLockout = TimeInterval(minutes: 60)
 +    private static let severeLowMealCarbGrams: Double = 50
 +    private static let severeLowMealLookback = TimeInterval(minutes: 30)
@@ -42,7 +42,7 @@ index c9aef28..3cc180c 100644
              case .success(let samples):
                  historicalGlucose = samples.filter { $0.startDate >= historicalGlucoseStartDate }.map { HistoricalGlucoseValue(startDate: $0.startDate, quantity: $0.quantity) }
                  latestGlucoseDate = samples.last?.startDate
-+                // Custom (Rude55): letzten Wert <= 60 mg/dL im Fenster merken (Fenster = 2 h, reicht für 60 min Sperre)
++                // Custom (Rude55): letzten Wert <= 65 mg/dL im Fenster merken (Fenster = 2 h, reicht für 60 min Sperre)
 +                latestSevereLowDate = samples.last(where: {
 +                    $0.quantity.doubleValue(for: .milligramsPerDeciliter) <= LoopDataManager.severeLowThresholdMgdL
 +                })?.startDate
@@ -64,7 +64,7 @@ index c9aef28..3cc180c 100644
              let iobHeadroom = automaticDosingIOBLimit - self.insulinOnBoard!.value
  
 -            switch settings.automaticDosingStrategy {
-+            // Custom (Rude55): nach einem Wert <= 60 mg/dL für 60 min keine Auto-Boli, nur Temp-Basal
++            // Custom (Rude55): nach einem Wert <= 65 mg/dL für 60 min keine Auto-Boli, nur Temp-Basal
 +            var effectiveDosingStrategy = settings.automaticDosingStrategy
 +            if effectiveDosingStrategy == .automaticBolus,
 +               let severeLowDate = lastSevereLowGlucoseDate,
