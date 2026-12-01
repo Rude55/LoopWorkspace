@@ -1,0 +1,227 @@
+From 57662b686dad7b93f4b8dc23559f8e90b59284e6 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Tue, 1 Dec 2026 18:07:10 +0100
+Subject: [PATCH] Mahlzeit nach Tief: Auto-Boli schon ab der Sicherheitsgrenze
+ statt ab Korrekturbereich-Untergrenze
+
+War der Wert in der letzten Stunde unter der Sicherheitsgrenze, sind mindestens
+30 g KH eingetragen und steigt der Wert (mind. +6 mg/dL in 15 min), gibt Loop
+zusaetzliches Insulin schon ab der Sicherheitsgrenze (80) statt erst ab 115.
+Auto-Boli dann mit mindestens 40 % statt 20 % (GBPA), Obergrenze je Auto-Bolus
+wie bisher. Gilt auch fuer Temp-Basal (z. B. waehrend der Auto-Bolus-Sperre).
+Nicht bei Overrides mit weniger Insulin. Die Sicherheitsgrenze bleibt: liegt ein
+vorhergesagter Wert darunter, gibt Loop nichts.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01N8jNL6M4Mdy2NDUjFVUFA5
+---
+ Loop/Loop/Managers/LoopDataManager.swift     | 101 ++++++++++++++++++-
+ LoopKit/LoopKit/LoopAlgorithm/DoseMath.swift |  12 ++-
+ 2 files changed, 106 insertions(+), 7 deletions(-)
+
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index 8122c3e..a94e2fd 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -62,6 +62,9 @@ final class LoopDataManager {
+     // Wird in jedem Loop-Zyklus in update() neu berechnet (siehe "Dynamischer ISF" weiter unten).
+     private var dynamischerISFFaktor: Double = 1.0
+ 
++    // Custom (Rude55): Glukoseverlauf der letzten 2 h für "Mahlzeit nach Tief" (wird in update() gesetzt)
++    private var mahlzeitNachTiefVerlauf: [HistoricalGlucoseValue] = []
++
+     // References to registered notification center observers
+     private var notificationObservers: [Any] = []
+     
+@@ -716,6 +719,85 @@ extension LoopDataManager {
+ }
+ 
+ 
++// MARK: - Custom (Rude55): Mahlzeit nach Tief
++//
++// Normalerweise gibt Loop erst dann zusätzliches Insulin (Auto-Bolus oder höhere Temp-Basalrate), wenn der niedrigste
++// vorhergesagte Wert über der Untergrenze des Korrekturbereichs liegt (bei uns 115). Nach einem Tief mit Mahlzeit
++// kommt das Insulin dadurch viel zu spät (01.12.2026: 47 -> 322, erster Auto-Bolus erst bei 117).
++// Ausnahme: War der Wert in der letzten Stunde unter der Sicherheitsgrenze, sind mindestens 30 g KH eingetragen und
++// steigt der Wert, reicht als Schwelle die Sicherheitsgrenze (bei uns 80).
++// Die Sicherheitsgrenze selbst bleibt unverändert: Liegt irgendein vorhergesagter Wert darunter, gibt Loop nichts.
++// Auto-Boli laufen in dieser Zeit mit mindestens 40 % statt 20 % (GBPA); die Obergrenze je Auto-Bolus bleibt wie bisher.
++extension LoopDataManager {
++
++    fileprivate enum MahlzeitNachTief {
++        static let tiefFenster = TimeInterval(minutes: 60)      // Wert unter der Sicherheitsgrenze in den letzten 60 min
++        static let mahlzeitFenster = TimeInterval(minutes: 60)  // KH mit Essenszeit in den letzten 60 min
++        static let minKH: Double = 30                           // ab 30 g (Tiefbehandlung mit 10-20 g zählt nicht)
++        static let trendFenster = TimeInterval(minutes: 15)     // Vergleich mit dem Wert von vor 15 min
++        static let minAnstieg: Double = 6                       // mindestens +6 mg/dL in 15 min
++        static let anteil = 0.4                                 // Anteil je Auto-Bolus (mindestens)
++    }
++
++    /// Schwelle für zusätzliches Insulin, wenn "Mahlzeit nach Tief" vorliegt, sonst nil (normales Verhalten)
++    fileprivate func mahlzeitNachTiefSchwelle() -> HKQuantity? {
++        let unit = HKUnit.milligramsPerDeciliter
++        let jetzt = now()
++
++        guard let sicherheitsgrenze = settings.suspendThreshold?.quantity else {
++            return nil
++        }
++        let grenze = sicherheitsgrenze.doubleValue(for: unit)
++
++        // aktueller Wert: höchstens 15 min alt und mindestens an der Sicherheitsgrenze
++        guard let letzter = mahlzeitNachTiefVerlauf.last,
++              jetzt.timeIntervalSince(letzter.startDate) <= LoopCoreConstants.inputDataRecencyInterval
++        else {
++            return nil
++        }
++        let wert = letzter.quantity.doubleValue(for: unit)
++        guard wert >= grenze else {
++            return nil
++        }
++
++        // in der letzten Stunde ein Wert unter der Sicherheitsgrenze
++        let tiefStart = jetzt.addingTimeInterval(-MahlzeitNachTief.tiefFenster)
++        guard mahlzeitNachTiefVerlauf.contains(where: { $0.startDate >= tiefStart && $0.quantity.doubleValue(for: unit) < grenze }) else {
++            return nil
++        }
++
++        // Mahlzeit: mindestens 30 g mit Essenszeit in den letzten 60 min (oder bis 15 min in der Zukunft)
++        let mahlzeitStart = jetzt.addingTimeInterval(-MahlzeitNachTief.mahlzeitFenster)
++        let mahlzeitEnde = jetzt.addingTimeInterval(TimeInterval(minutes: 15))
++        let kh = (recentCarbEntries ?? [])
++            .filter { $0.startDate >= mahlzeitStart && $0.startDate <= mahlzeitEnde }
++            .reduce(0.0) { $0 + $1.quantity.doubleValue(for: .gram()) }
++        guard kh >= MahlzeitNachTief.minKH else {
++            return nil
++        }
++
++        // Wert steigt: mindestens +6 mg/dL gegenüber dem Wert von vor ca. 15 min
++        let vergleichsZeitpunkt = letzter.startDate.addingTimeInterval(-MahlzeitNachTief.trendFenster)
++        guard let frueher = mahlzeitNachTiefVerlauf.last(where: { $0.startDate <= vergleichsZeitpunkt }),
++              vergleichsZeitpunkt.timeIntervalSince(frueher.startDate) <= TimeInterval(minutes: 10),
++              wert - frueher.quantity.doubleValue(for: unit) >= MahlzeitNachTief.minAnstieg
++        else {
++            return nil
++        }
++
++        // nicht bei Overrides mit weniger Insulin (Sport, Hoch-Override)
++        if let override = settings.scheduleOverride,
++           override.isActive(at: jetzt),
++           (override.settings.insulinNeedsScaleFactor ?? 1.0) < 1.0 {
++            return nil
++        }
++
++        logger.default("Mahlzeit nach Tief: Schwelle %.0f mg/dL (Wert %.0f, %.0f g KH)", grenze, wert, kh)
++        return sicherheitsgrenze
++    }
++}
++
++
+ // MARK: - Intake
+ extension LoopDataManager {
+     /// Adds and stores glucose samples
+@@ -1284,6 +1366,9 @@ extension LoopDataManager {
+             predictedGlucose = nil
+         }
+ 
++        // Custom (Rude55): Verlauf für "Mahlzeit nach Tief" merken
++        mahlzeitNachTiefVerlauf = historicalGlucose ?? []
++
+         if retrospectiveGlucoseDiscrepancies == nil {
+             do {
+                 try updateRetrospectiveGlucoseEffect()
+@@ -1984,6 +2069,9 @@ extension LoopDataManager {
+                 }
+             }
+ 
++            // Custom (Rude55): Mahlzeit nach Tief -> Schwelle Sicherheitsgrenze statt Untergrenze Korrekturbereich
++            let mahlzeitSchwelle = mahlzeitNachTiefSchwelle()
++
+             switch effectiveDosingStrategy {
+             case .automaticBolus:
+                 let volumeRounder = { (_ units: Double) in
+@@ -2008,6 +2096,11 @@ extension LoopDataManager {
+                 // If a user customizes maxPartialApplicationFactor > 1; this respects maxBolus
+                 let maxAutomaticBolus = min(iobHeadroom, maxBolus! * min(effectiveBolusApplicationFactor, 1.0))
+ 
++                // Custom (Rude55): bei Mahlzeit nach Tief mindestens 40 % je Auto-Bolus (Obergrenze oben bleibt)
++                let mahlzeitFaktor = mahlzeitSchwelle != nil
++                    ? max(effectiveBolusApplicationFactor, MahlzeitNachTief.anteil)
++                    : effectiveBolusApplicationFactor
++
+                 dosingRecommendation = predictedGlucose.recommendedAutomaticDose(
+                     to: glucoseTargetRange!,
+                     at: predictedGlucose[0].startDate,
+@@ -2016,11 +2109,12 @@ extension LoopDataManager {
+                     model: doseStore.insulinModelProvider.model(for: pumpInsulinType),
+                     basalRates: basalRateSchedule!,
+                     maxAutomaticBolus: maxAutomaticBolus,
+-                    partialApplicationFactor: effectiveBolusApplicationFactor * self.timeBasedDoseApplicationFactor,
++                    partialApplicationFactor: mahlzeitFaktor * self.timeBasedDoseApplicationFactor,
+                     lastTempBasal: lastTempBasal,
+                     volumeRounder: volumeRounder,
+                     rateRounder: rateRounder,
+-                    isBasalRateScheduleOverrideActive: settings.scheduleOverride?.isBasalRateScheduleOverriden(at: startDate) == true
++                    isBasalRateScheduleOverrideActive: settings.scheduleOverride?.isBasalRateScheduleOverriden(at: startDate) == true,
++                    customDoseThreshold: mahlzeitSchwelle
+                 )
+             case .tempBasalOnly:
+ 
+@@ -2035,7 +2129,8 @@ extension LoopDataManager {
+                     additionalActiveInsulinClamp: iobHeadroom,
+                     lastTempBasal: lastTempBasal,
+                     rateRounder: rateRounder,
+-                    isBasalRateScheduleOverrideActive: settings.scheduleOverride?.isBasalRateScheduleOverriden(at: startDate) == true
++                    isBasalRateScheduleOverrideActive: settings.scheduleOverride?.isBasalRateScheduleOverriden(at: startDate) == true,
++                    customDoseThreshold: mahlzeitSchwelle
+                 )
+                 dosingRecommendation = AutomaticDoseRecommendation(basalAdjustment: temp)
+             }
+diff --git a/LoopKit/LoopKit/LoopAlgorithm/DoseMath.swift b/LoopKit/LoopKit/LoopAlgorithm/DoseMath.swift
+index f4b8d44..d57af17 100644
+--- a/LoopKit/LoopKit/LoopAlgorithm/DoseMath.swift
++++ b/LoopKit/LoopKit/LoopAlgorithm/DoseMath.swift
+@@ -402,7 +402,8 @@ extension Collection where Element: GlucoseValue {
+         rateRounder: ((Double) -> Double)? = nil,
+         isBasalRateScheduleOverrideActive: Bool = false,
+         duration: TimeInterval = TimeInterval(30 * 60),
+-        continuationInterval: TimeInterval = TimeInterval(60 * 11)
++        continuationInterval: TimeInterval = TimeInterval(60 * 11),
++        customDoseThreshold: HKQuantity? = nil
+     ) -> TempBasalRecommendation? {
+         let correction = self.insulinCorrection(
+             to: correctionRange,
+@@ -416,8 +417,9 @@ extension Collection where Element: GlucoseValue {
+         var maxBasalRate = maxBasalRate
+ 
+         // TODO: Allow `highBasalThreshold` to be a configurable setting
++        // Custom (Rude55): customDoseThreshold ersetzt die Untergrenze des Korrekturbereichs als Schwelle (z. B. Mahlzeit nach Tief)
+         if case .aboveRange(min: let min, correcting: _, minTarget: let highBasalThreshold, units: _)? = correction,
+-            min.quantity < highBasalThreshold
++            min.quantity < (customDoseThreshold ?? highBasalThreshold)
+         {
+             maxBasalRate = scheduledBasalRate
+         }
+@@ -475,7 +477,8 @@ extension Collection where Element: GlucoseValue {
+         rateRounder: ((Double) -> Double)? = nil,
+         isBasalRateScheduleOverrideActive: Bool = false,
+         duration: TimeInterval = TimeInterval(30 * 60),
+-        continuationInterval: TimeInterval = TimeInterval(11 * 60)
++        continuationInterval: TimeInterval = TimeInterval(11 * 60),
++        customDoseThreshold: HKQuantity? = nil
+     ) -> AutomaticDoseRecommendation? {
+         guard let correction = self.insulinCorrection(
+             to: correctionRange,
+@@ -490,8 +493,9 @@ extension Collection where Element: GlucoseValue {
+         let scheduledBasalRate = basalRates.value(at: date)
+         var maxAutomaticBolus = maxAutomaticBolus
+ 
++        // Custom (Rude55): customDoseThreshold ersetzt die Untergrenze des Korrekturbereichs als Schwelle (z. B. Mahlzeit nach Tief)
+         if case .aboveRange(min: let min, correcting: _, minTarget: let doseThreshold, units: _) = correction,
+-            min.quantity < doseThreshold
++            min.quantity < (customDoseThreshold ?? doseThreshold)
+         {
+             maxAutomaticBolus = 0
+         }
+-- 
+2.43.0
+
