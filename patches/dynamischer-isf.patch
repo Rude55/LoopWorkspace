@@ -1,21 +1,25 @@
-From 35692645132009c8c249a9d4c03d289cee700f91 Mon Sep 17 00:00:00 2001
+From cefc031593dbe3504da33ad6ee73469649b0c1b1 Mon Sep 17 00:00:00 2001
 From: x <x@x>
-Date: Mon, 30 Nov 2026 17:54:09 +0100
+Date: Tue, 1 Dec 2026 19:47:13 +0100
 Subject: [PATCH] Dynamischer ISF bei Dauerhoch: 07-22 Uhr ab 180 mg/dL bis -25
- % (ab 280), nur wenn der Wert nicht faellt
+ % (volle Staerke ab 230), am Anfang staerker
 
-Bremsen: kein Wert <= 70 in den letzten 2 h, kein Override mit weniger Insulin,
-IOB unter 15 IE, hoechstens 20 g aktive KH. Skaliert nur die ausstehende
-Insulinwirkung und den ISF fuer neue Dosen; vergangene Wirkung bleibt unveraendert.
+Stand 01.12.2026:
+- volle Staerke schon ab 230 statt 280 mg/dL
+- Plateau: bis 5 mg/dL Abfall in 30 min volle Staerke, aus erst ab 20 mg/dL Abfall (vorher ab 15, stufenlos ab 0)
+- KH-Bremse: aus nur in den ersten 30 min nach einem KH-Eintrag (vorher: solange mehr als 20 g KH aktiv)
+- IOB: bis 12 IE volle Staerke, bis 15 IE stufenlos weniger, ab 15 IE aus (vorher hart bei 15)
+Unveraendert: hoechstens -25 %, kein Wert <= 70 in den letzten 2 h, kein Override mit weniger Insulin.
+Skaliert nur die ausstehende Insulinwirkung und den ISF fuer neue Dosen; vergangene Wirkung bleibt unveraendert.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01N8jNL2UM2ybxUu1abH7a3V
+Claude-Session: https://claude.ai/code/session_01N8jNL6dqAHjjNuBqxHqfHG
 ---
- Loop/Loop/Managers/LoopDataManager.swift | 142 ++++++++++++++++++++++-
- 1 file changed, 138 insertions(+), 4 deletions(-)
+ Loop/Loop/Managers/LoopDataManager.swift | 146 ++++++++++++++++++++++-
+ 1 file changed, 142 insertions(+), 4 deletions(-)
 
 diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
-index c9aef28..c7222d3 100644
+index c9aef28..83cd75a 100644
 --- a/Loop/Loop/Managers/LoopDataManager.swift
 +++ b/Loop/Loop/Managers/LoopDataManager.swift
 @@ -58,6 +58,10 @@ final class LoopDataManager {
@@ -29,7 +33,7 @@ index c9aef28..c7222d3 100644
      // References to registered notification center observers
      private var notificationObservers: [Any] = []
      
-@@ -586,6 +590,123 @@ extension LoopDataManager {
+@@ -586,6 +590,127 @@ extension LoopDataManager {
  }
  
  
@@ -46,13 +50,15 @@ index c9aef28..c7222d3 100644
 +        static let startStunde = 7                          // aktiv ab 07:00 ...
 +        static let endStunde = 22                           // ... bis 22:00 (Ortszeit)
 +        static let schwelle: Double = 180                   // ab diesem Wert (mg/dL)
-+        static let vollAb: Double = 280                     // ab hier volle Verstärkung
++        static let vollAb: Double = 230                     // ab hier volle Verstärkung (01.12.2026: vorher 280)
 +        static let minFaktor = 0.75                         // ISF höchstens -25 % (24 -> 18)
 +        static let trendFenster = TimeInterval(minutes: 30) // Vergleich mit dem Wert vor 30 min
-+        static let maxAbfall: Double = 15                   // in 30 min um 15 mg/dL gefallen -> aus (darüber stufenlos)
++        static let trendTotzone: Double = 5                 // bis 5 mg/dL Abfall in 30 min: volle Stärke (Plateau)
++        static let maxAbfall: Double = 20                   // in 30 min um 20 mg/dL gefallen -> aus (dazwischen stufenlos)
 +        static let tiefGrenze: Double = 70                  // Wert <= 70 in den letzten 2 h -> aus
-+        static let maxIOB = 15.0                            // ab 15 IE aktivem Insulin -> aus
-+        static let maxCOB = 20.0                            // mehr als 20 g aktive KH -> aus
++        static let iobVollBis = 12.0                        // bis 12 IE aktivem Insulin volle Stärke ...
++        static let maxIOB = 15.0                            // ... dann stufenlos weniger, ab 15 IE aus
++        static let mahlzeitPause = TimeInterval(minutes: 30) // KH-Eintrag in den letzten 30 min -> aus (Mahlzeitenbolus zuerst)
 +    }
 +
 +    /// 1.0 = normaler ISF, 0.75 = ISF um 25 % stärker
@@ -89,9 +95,9 @@ index c9aef28..c7222d3 100644
 +        else {
 +            return 1.0
 +        }
-+        // steigt oder bleibt gleich: 1.0, fällt: stufenlos weniger, ab 15 mg/dL in 30 min: 0
++        // steigt, bleibt gleich oder fällt um höchstens 5 mg/dL: 1.0, fällt stärker: stufenlos weniger, ab 20 mg/dL in 30 min: 0
 +        let aenderung = wert - frueher.quantity.doubleValue(for: unit)
-+        let trendGewicht = min(max((aenderung + DynamischerISF.maxAbfall) / DynamischerISF.maxAbfall, 0), 1)
++        let trendGewicht = min(max((aenderung + DynamischerISF.maxAbfall) / (DynamischerISF.maxAbfall - DynamischerISF.trendTotzone), 0), 1)
 +        guard trendGewicht > 0 else {
 +            return 1.0
 +        }
@@ -103,19 +109,21 @@ index c9aef28..c7222d3 100644
 +            return 1.0
 +        }
 +
-+        // Deckel für aktives Insulin
++        // Deckel für aktives Insulin: bis 12 IE volle Stärke, bis 15 IE stufenlos weniger, ab 15 IE aus
 +        guard let iob = insulinOnBoard?.value, iob < DynamischerISF.maxIOB else {
 +            return 1.0
 +        }
++        let iobGewicht = min(max((DynamischerISF.maxIOB - iob) / (DynamischerISF.maxIOB - DynamischerISF.iobVollBis), 0), 1)
 +
-+        // nicht direkt nach dem Essen, solange noch viele KH aktiv sind
-+        guard let cob = carbsOnBoard?.value, cob <= DynamischerISF.maxCOB else {
++        // nicht direkt nach dem Essen: in den ersten 30 min nach einem KH-Eintrag soll erst der Mahlzeitenbolus wirken
++        let mahlzeitGrenze = jetzt.addingTimeInterval(-DynamischerISF.mahlzeitPause)
++        guard !(recentCarbEntries ?? []).contains(where: { $0.startDate >= mahlzeitGrenze }) else {
 +            return 1.0
 +        }
 +
-+        // 180 -> 1.0, 280 und mehr -> 0.75, dazwischen linear
++        // 180 -> 1.0, 230 und mehr -> 0.75, dazwischen linear
 +        let hoehenAnteil = min(max((wert - DynamischerISF.schwelle) / (DynamischerISF.vollAb - DynamischerISF.schwelle), 0), 1)
-+        return 1.0 - (1.0 - DynamischerISF.minFaktor) * hoehenAnteil * trendGewicht
++        return 1.0 - (1.0 - DynamischerISF.minFaktor) * hoehenAnteil * trendGewicht * iobGewicht
 +    }
 +
 +    /// Skaliert die Wirkung einer Insulin-Effektkurve ab `referenz` (letzter Glukosewert) mit dem dynamischen Faktor.
@@ -153,7 +161,7 @@ index c9aef28..c7222d3 100644
  // MARK: - Intake
  extension LoopDataManager {
      /// Adds and stores glucose samples
-@@ -1137,6 +1258,15 @@ extension LoopDataManager {
+@@ -1137,6 +1262,15 @@ extension LoopDataManager {
  
          _ = updateGroup.wait(timeout: .distantFuture)
  
@@ -169,7 +177,7 @@ index c9aef28..c7222d3 100644
          if retrospectiveGlucoseDiscrepancies == nil {
              do {
                  try updateRetrospectiveGlucoseEffect()
-@@ -1317,7 +1447,8 @@ extension LoopDataManager {
+@@ -1317,7 +1451,8 @@ extension LoopDataManager {
              }
  
              if let insulinEffect = computationInsulinEffect {
@@ -179,7 +187,7 @@ index c9aef28..c7222d3 100644
              }
  
              if let potentialBolus = potentialBolus {
-@@ -1330,7 +1461,8 @@ extension LoopDataManager {
+@@ -1330,7 +1465,8 @@ extension LoopDataManager {
                  let bolusEffect = [potentialBolus]
                      .glucoseEffects(insulinModelProvider: doseStore.insulinModelProvider, longestEffectDuration: doseStore.longestEffectDuration, insulinSensitivity: sensitivity)
                      .filterDateRange(nextEffectDate, nil)
@@ -189,7 +197,7 @@ index c9aef28..c7222d3 100644
              }
          }
  
-@@ -1539,7 +1671,8 @@ extension LoopDataManager {
+@@ -1539,7 +1675,8 @@ extension LoopDataManager {
          guard let glucoseTargetRange = settings.effectiveGlucoseTargetRangeSchedule(presumingMealEntry: potentialCarbEntry != nil) else {
              throw LoopError.configurationError(.glucoseTargetRangeSchedule)
          }
@@ -199,7 +207,7 @@ index c9aef28..c7222d3 100644
              throw LoopError.configurationError(.insulinSensitivitySchedule)
          }
          guard let maxBolus = settings.maximumBolus else {
-@@ -1733,7 +1866,8 @@ extension LoopDataManager {
+@@ -1733,7 +1870,8 @@ extension LoopDataManager {
              errors.append(.configurationError(.basalRateSchedule))
          }
  
