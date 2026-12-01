@@ -2,7 +2,7 @@ From 2e946b732cdb22660a8d0b844b52435595074a4c Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Sun, 29 Nov 2026 21:25:55 +0100
 Subject: [PATCH] Auto-Bolus-Sperre: 60 min nach Wert <= 65 mg/dL nur
- Temp-Basal, Mahlzeit ab 50 g hebt sie auf
+ Temp-Basal, Mahlzeit ab 35 g hebt sie auf
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01N8jNL4HrKhwjqp324wr8rb
@@ -20,10 +20,10 @@ index c9aef28..3cc180c 100644
  
 +    // Custom (Rude55): Auto-Bolus-Sperre nach schwerem Tief.
 +    // War in den letzten 60 min ein Wert von 65 mg/dL oder tiefer, dosiert Loop wie bei "Nur temporäre Basalrate".
-+    // Ausnahme: Mahlzeit ab 50 g (KH-Einträge ab 30 min vor dem Tief zusammengezählt) -> Sperre endet.
++    // Ausnahme: Mahlzeit ab 35 g (KH-Einträge ab 30 min vor dem Tief zusammengezählt) -> Sperre endet.
 +    private static let severeLowThresholdMgdL: Double = 65
 +    private static let severeLowAutoBolusLockout = TimeInterval(minutes: 60)
-+    private static let severeLowMealCarbGrams: Double = 50
++    private static let severeLowMealCarbGrams: Double = 35
 +    private static let severeLowMealLookback = TimeInterval(minutes: 30)
 +    private var lastSevereLowGlucoseDate: Date?
 +
@@ -69,7 +69,7 @@ index c9aef28..3cc180c 100644
 +            if effectiveDosingStrategy == .automaticBolus,
 +               let severeLowDate = lastSevereLowGlucoseDate,
 +               now().timeIntervalSince(severeLowDate) < LoopDataManager.severeLowAutoBolusLockout {
-+                // Custom (Rude55): Mahlzeit ab 50 g ab 30 min vor dem Tief hebt die Sperre auf
++                // Custom (Rude55): Mahlzeit ab 35 g ab 30 min vor dem Tief hebt die Sperre auf
 +                let mealWindowStart = severeLowDate.addingTimeInterval(-LoopDataManager.severeLowMealLookback)
 +                let mealCarbGrams = (recentCarbEntries ?? [])
 +                    .filter { $0.startDate >= mealWindowStart }
