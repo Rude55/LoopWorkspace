@@ -1,25 +1,32 @@
-From cefc031593dbe3504da33ad6ee73469649b0c1b1 Mon Sep 17 00:00:00 2001
+From 89db3e3d3df304197d4bbaabce21b653b076dd82 Mon Sep 17 00:00:00 2001
 From: x <x@x>
-Date: Tue, 1 Dec 2026 19:47:13 +0100
+Date: Wed, 2 Dec 2026 10:32:36 +0100
 Subject: [PATCH] Dynamischer ISF bei Dauerhoch: 07-22 Uhr ab 180 mg/dL bis -25
- % (volle Staerke ab 230), am Anfang staerker
+ % (volle Staerke ab 230), KH-Faktor bleibt gleich
 
-Stand 01.12.2026:
-- volle Staerke schon ab 230 statt 280 mg/dL
-- Plateau: bis 5 mg/dL Abfall in 30 min volle Staerke, aus erst ab 20 mg/dL Abfall (vorher ab 15, stufenlos ab 0)
-- KH-Bremse: aus nur in den ersten 30 min nach einem KH-Eintrag (vorher: solange mehr als 20 g KH aktiv)
-- IOB: bis 12 IE volle Staerke, bis 15 IE stufenlos weniger, ab 15 IE aus (vorher hart bei 15)
-Unveraendert: hoechstens -25 %, kein Wert <= 70 in den letzten 2 h, kein Override mit weniger Insulin.
-Skaliert nur die ausstehende Insulinwirkung und den ISF fuer neue Dosen; vergangene Wirkung bleibt unveraendert.
+Stand 02.12.2026:
+- neu: die ausstehende KH-Wirkung wird mit demselben Faktor skaliert wie Insulin und ISF.
+  Vorher rechnete Loop den KH-Anstieg mit dem normalen ISF aus, teilte ihn aber durch den
+  verstaerkten ISF. Bei voller Staerke war der KH-Faktor dadurch um ein Drittel schaerfer
+  (Mahlzeitenbolus ab 180 groesser, Nachlegen an der Spitze nach dem Essen).
+  Jetzt: Mahlzeiten nach KH-Faktor wie ohne dynamischen ISF, verstaerkt wird nur die Korrektur.
+  Retrospektive Korrektur weiter mit unskalierter KH-Kurve.
+
+Stand 01.12.2026 (unveraendert):
+- volle Staerke ab 230 mg/dL
+- Plateau: bis 5 mg/dL Abfall in 30 min volle Staerke, aus ab 20 mg/dL Abfall
+- KH-Bremse: aus in den ersten 30 min nach einem KH-Eintrag
+- IOB: bis 12 IE volle Staerke, bis 15 IE stufenlos weniger, ab 15 IE aus
+- hoechstens -25 %, kein Wert <= 70 in den letzten 2 h, kein Override mit weniger Insulin
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01N8jNL6dqAHjjNuBqxHqfHG
+Claude-Session: https://claude.ai/code/session_01N8jNL3inUbWRgNcUkw67bd
 ---
- Loop/Loop/Managers/LoopDataManager.swift | 146 ++++++++++++++++++++++-
- 1 file changed, 142 insertions(+), 4 deletions(-)
+ Loop/Loop/Managers/LoopDataManager.swift | 171 +++++++++++++++++++++--
+ 1 file changed, 163 insertions(+), 8 deletions(-)
 
 diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
-index c9aef28..83cd75a 100644
+index c9aef28..397a127 100644
 --- a/Loop/Loop/Managers/LoopDataManager.swift
 +++ b/Loop/Loop/Managers/LoopDataManager.swift
 @@ -58,6 +58,10 @@ final class LoopDataManager {
@@ -33,7 +40,7 @@ index c9aef28..83cd75a 100644
      // References to registered notification center observers
      private var notificationObservers: [Any] = []
      
-@@ -586,6 +590,127 @@ extension LoopDataManager {
+@@ -586,6 +590,139 @@ extension LoopDataManager {
  }
  
  
@@ -42,6 +49,9 @@ index c9aef28..83cd75a 100644
 +// Steht der Wert tagsüber hoch und fällt nicht, rechnet Loop damit, dass Insulin schwächer wirkt als im Profil:
 +// - die noch ausstehende Wirkung des aktiven Insulins wird kleiner vorhergesagt
 +// - neue Dosen werden mit einem stärkeren ISF berechnet (z. B. 18 statt 24)
++// - die noch ausstehende KH-Wirkung wird mit demselben Faktor kleiner vorhergesagt (02.12.2026), damit der
++//   KH-Faktor unverändert bleibt: Mahlzeiten bekommen so viel Insulin wie ohne dynamischen ISF, verstärkt wird
++//   nur die Korrektur des Hochs, das KH und Insulin nicht erklären
 +// Dadurch gibt Loop mehr Insulin. Sobald der Wert fällt oder unter die Schwelle kommt, gilt wieder der normale ISF
 +// und Loop bremst von selbst.
 +extension LoopDataManager {
@@ -144,6 +154,15 @@ index c9aef28..83cd75a 100644
 +        }
 +    }
 +
++    /// Skaliert die ausstehende KH-Wirkung mit demselben Faktor wie Insulin und ISF (02.12.2026).
++    /// Die KH-Wirkung rechnet CarbStore mit dem normalen ISF aus. Ohne diese Skalierung würde sie durch den
++    /// verstärkten ISF geteilt und der KH-Faktor wäre bei voller Stärke um ein Drittel schärfer (4,5 -> ca. 3,4).
++    /// Mit Skalierung: KH-Anstieg x Faktor / (ISF x Faktor) = KH / KH-Faktor wie ohne dynamischen ISF.
++    /// Die Retrospektive Korrektur rechnet weiter mit der unskalierten Kurve.
++    fileprivate func skaliereKHEffekt(_ effekt: [GlucoseEffect], nach referenz: Date) -> [GlucoseEffect] {
++        return skaliereInsulinEffekt(effekt, nach: referenz)
++    }
++
 +    /// ISF-Plan mit dem dynamischen Faktor (kleinerer ISF = mehr Insulin pro mg/dL)
 +    fileprivate func skaliereISFPlan(_ plan: InsulinSensitivitySchedule) -> InsulinSensitivitySchedule {
 +        let faktor = dynamischerISFFaktor
@@ -161,7 +180,7 @@ index c9aef28..83cd75a 100644
  // MARK: - Intake
  extension LoopDataManager {
      /// Adds and stores glucose samples
-@@ -1137,6 +1262,15 @@ extension LoopDataManager {
+@@ -1137,6 +1274,15 @@ extension LoopDataManager {
  
          _ = updateGroup.wait(timeout: .distantFuture)
  
@@ -177,7 +196,45 @@ index c9aef28..83cd75a 100644
          if retrospectiveGlucoseDiscrepancies == nil {
              do {
                  try updateRetrospectiveGlucoseEffect()
-@@ -1317,7 +1451,8 @@ extension LoopDataManager {
+@@ -1270,7 +1416,8 @@ extension LoopDataManager {
+                 if potentialCarbEntry.startDate > lastGlucoseDate || recentCarbEntries?.isEmpty != false, replacedCarbEntry == nil {
+                     // The potential carb effect is independent and can be summed with the existing effect
+                     if let carbEffect = carbEffectOverride ?? self.carbEffect {
+-                        effects.append(carbEffect)
++                        // Custom (Rude55): ausstehende KH-Wirkung mit dynamischem Faktor (KH-Faktor bleibt gleich)
++                        effects.append(skaliereKHEffekt(carbEffect, nach: glucose.startDate))
+                     }
+ 
+                     let potentialCarbEffect = try carbStore.glucoseEffects(
+@@ -1280,7 +1427,8 @@ extension LoopDataManager {
+                         effectVelocities: insulinCounteractionEffects
+                     )
+ 
+-                    effects.append(potentialCarbEffect)
++                    // Custom (Rude55): auch die neue Mahlzeit mit dynamischem Faktor (Mahlzeitenbolus nach KH-Faktor)
++                    effects.append(skaliereKHEffekt(potentialCarbEffect, nach: glucose.startDate))
+                 } else {
+                     var recentEntries = self.recentCarbEntries ?? []
+                     if let replacedCarbEntry = replacedCarbEntry, let index = recentEntries.firstIndex(of: replacedCarbEntry) {
+@@ -1299,12 +1447,15 @@ extension LoopDataManager {
+                         effectVelocities: insulinCounteractionEffects
+                     )
+ 
+-                    effects.append(potentialCarbEffect)
++                    // Custom (Rude55): ausstehende KH-Wirkung mit dynamischem Faktor (KH-Faktor bleibt gleich)
++                    effects.append(skaliereKHEffekt(potentialCarbEffect, nach: glucose.startDate))
+ 
++                    // Retrospektive Korrektur bewusst mit der unskalierten KH-Kurve
+                     retrospectiveGlucoseEffect = computeRetrospectiveGlucoseEffect(startingAt: glucose, carbEffects: potentialCarbEffect)
+                 }
+             } else if let carbEffect = carbEffectOverride ?? self.carbEffect {
+-                effects.append(carbEffect)
++                // Custom (Rude55): ausstehende KH-Wirkung mit dynamischem Faktor (KH-Faktor bleibt gleich)
++                effects.append(skaliereKHEffekt(carbEffect, nach: glucose.startDate))
+             }
+         }
+ 
+@@ -1317,7 +1468,8 @@ extension LoopDataManager {
              }
  
              if let insulinEffect = computationInsulinEffect {
@@ -187,7 +244,7 @@ index c9aef28..83cd75a 100644
              }
  
              if let potentialBolus = potentialBolus {
-@@ -1330,7 +1465,8 @@ extension LoopDataManager {
+@@ -1330,7 +1482,8 @@ extension LoopDataManager {
                  let bolusEffect = [potentialBolus]
                      .glucoseEffects(insulinModelProvider: doseStore.insulinModelProvider, longestEffectDuration: doseStore.longestEffectDuration, insulinSensitivity: sensitivity)
                      .filterDateRange(nextEffectDate, nil)
@@ -197,7 +254,7 @@ index c9aef28..83cd75a 100644
              }
          }
  
-@@ -1539,7 +1675,8 @@ extension LoopDataManager {
+@@ -1539,7 +1692,8 @@ extension LoopDataManager {
          guard let glucoseTargetRange = settings.effectiveGlucoseTargetRangeSchedule(presumingMealEntry: potentialCarbEntry != nil) else {
              throw LoopError.configurationError(.glucoseTargetRangeSchedule)
          }
@@ -207,7 +264,7 @@ index c9aef28..83cd75a 100644
              throw LoopError.configurationError(.insulinSensitivitySchedule)
          }
          guard let maxBolus = settings.maximumBolus else {
-@@ -1733,7 +1870,8 @@ extension LoopDataManager {
+@@ -1733,7 +1887,8 @@ extension LoopDataManager {
              errors.append(.configurationError(.basalRateSchedule))
          }
  
