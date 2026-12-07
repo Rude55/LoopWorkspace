@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Mon, 7 Dec 2026 19:20:00 +0100
+Subject: [PATCH] Remote-Befehle: OTP-Fenster 5 Minuten (11 statt 2 Codes)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01N8jNL6ZVhzpEJpEpqNc3Ag
+---
+ NightscoutServiceKit/OTPManager.swift | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/NightscoutService/NightscoutServiceKit/OTPManager.swift b/NightscoutService/NightscoutServiceKit/OTPManager.swift
+index 3d51b72..601188b 100644
+--- a/NightscoutService/NightscoutServiceKit/OTPManager.swift
++++ b/NightscoutService/NightscoutServiceKit/OTPManager.swift
+@@ -77,7 +77,10 @@ public class OTPManager {
+     let maxOTPsToAccept: Int
+     
+     public static var defaultTokenPeriod: TimeInterval = 30
+-    public static var defaultMaxOTPsToAccept = 2
++    // Angepasst (Rude55): 11 statt 2 Codes annehmen = Codes der letzten 5 Minuten.
++    // Grund: Push-Befehle von LoopFollow kommen teils 2-3 Minuten verspaetet an.
++    // LoopFollow laesst seine Befehle ohnehin nach 5 Minuten ablaufen.
++    public static var defaultMaxOTPsToAccept = 11
+     
+     public init(secretStore: OTPSecretStore = KeychainManager(), nowDateSource: @escaping () -> Date = {Date()}, tokenPeriod: TimeInterval = OTPManager.defaultTokenPeriod, maxOTPsToAccept: Int = OTPManager.defaultMaxOTPsToAccept) {
+         self.secretStore = secretStore
+-- 
+2.43.0
+
