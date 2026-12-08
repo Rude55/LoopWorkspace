@@ -1,0 +1,239 @@
+From 043258dcc39922e4d121e067e12234a7f5e23811 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Tue, 8 Dec 2026 22:24:36 +0100
+Subject: [PATCH] Resistenz-Modus: bei Dauerhoch trotz viel IOB 3 h mit 130 %
+ rechnen
+
+Bild 08.12.2026: Wert stundenlang 200-240 trotz 14-17 IE aktiv, Loop
+erwartet einen Absturz, das Insulin wirkt kaum. Der dynamische ISF ist in
+dieser Lage aus (IOB-Deckel 15 IE), ein normaler Override zaehlt das schon
+aktive Insulin weiter voll.
+
+Erkennt Loop das Bild, rechnet es hoechstens 3 h mit 130 % Insulinbedarf
+(Faktor 0,77) ueber den Mechanismus des dynamischen ISF, auch fuer das schon
+aktive Insulin. KH-Faktor bleibt gleich. Es gilt der staerkere Faktor von
+Resistenz-Modus und dynamischem ISF, nicht beide multipliziert.
+
+Start (07-22 Uhr, kein Override aktiv):
+- Wert seit 60 min durchgehend ab 200 mg/dL
+- in 30 min um hoechstens 10 mg/dL gefallen
+- IOB minus Insulin fuer offene KH mindestens 5 IE, IOB unter 20 IE
+- kein Wert <= 70 in den letzten 2 h
+- einmal pro Hoch-Phase: nach dem Ende erst wieder, wenn der Wert
+  zwischendurch unter 180 war
+
+Ende: Wert unter 180 (ab 179), 20 mg/dL Abfall in 30 min, nach 3 h,
+um 22 Uhr, IOB ab 20 IE, Wert <= 70, Override gestartet, Mahlzeit ab 35 g,
+kein aktueller Wert.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01N8jNL5NQh2U1taKJ42bfcx
+---
+ Loop/Loop/Managers/LoopDataManager.swift | 183 ++++++++++++++++++++++-
+ 1 file changed, 182 insertions(+), 1 deletion(-)
+
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index a2e9ae7..d047e72 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -735,6 +735,181 @@ extension LoopDataManager {
+ }
+ 
+ 
++// MARK: - Custom (Rude55): Resistenz-Modus
++//
++// Bild 08.12.2026: Wert stundenlang bei 200-240, obwohl 14-17 IE aktiv sind. Loop rechnet das aktive Insulin voll,
++// erwartet einen Absturz und das Insulin wirkt trotzdem kaum. Der dynamische ISF ist in dieser Lage aus (IOB-Deckel 15 IE).
++// Ein normaler Override (z. B. 130 %) hilft hier wenig: Loop rechnet jede Dosis mit dem ISF zum Zeitpunkt der Abgabe,
++// das schon aktive Insulin zählt also weiter voll.
++// Deshalb: Erkennt Loop das Bild, rechnet es für höchstens 3 h mit 130 % Insulinbedarf (Faktor 0,77) über den
++// Mechanismus des dynamischen ISF. Das gilt auch für das schon aktive Insulin. Der KH-Faktor bleibt gleich (wie beim
++// dynamischen ISF). Beide werden nicht multipliziert: Es gilt der stärkere der beiden Faktoren.
++//
++// Start (nur im Loop-Zyklus, 07-22 Uhr, kein Override aktiv):
++// - Wert seit 60 min durchgehend ab 200 mg/dL
++// - in den letzten 30 min um höchstens 10 mg/dL gefallen
++// - IOB minus Insulin für die offenen KH (COB / KH-Faktor) mindestens 5 IE, IOB unter 20 IE
++// - kein Wert <= 70 in den letzten 2 h
++// - nach einem Ende erst wieder, wenn der Wert zwischendurch unter 180 war (einmal pro Hoch-Phase)
++// Ende:
++// - Wert unter 180 (ab 179), in 30 min um 20 mg/dL oder mehr gefallen, nach 3 h, um 22 Uhr, IOB ab 20 IE,
++//   Wert <= 70, Override gestartet, Mahlzeit ab 35 g eingetragen, kein aktueller Wert
++extension LoopDataManager {
++
++    fileprivate enum ResistenzModus {
++        static let startStunde = 7                              // Start nur ab 07:00 ...
++        static let endStunde = 22                               // ... bis 22:00, um 22:00 endet ein laufender Modus
++        static let startSchwelle: Double = 200                  // Wert seit 60 min durchgehend ab 200 mg/dL
++        static let startDauer = TimeInterval(minutes: 60)
++        static let endeUnter: Double = 180                      // Ende ab 179 mg/dL
++        static let maxDauer = TimeInterval(hours: 3)            // höchstens 3 h
++        static let faktor = 1.0 / 1.3                           // 130 % Insulinbedarf -> ISF x 0,77 (24 -> 18,5)
++        static let trendFenster = TimeInterval(minutes: 30)
++        static let maxAbfallStart: Double = 10                  // Start nur, wenn in 30 min höchstens 10 mg/dL gefallen
++        static let abfallEnde: Double = 20                      // Ende bei 20 mg/dL Abfall in 30 min
++        static let minNettoIOB = 5.0                            // IOB minus Insulin für die offenen KH
++        static let maxIOB = 20.0                                // Deckel: kein Start und Ende ab 20 IE
++        static let tiefGrenze: Double = 70                      // Wert <= 70 in den letzten 2 h -> kein Start / Ende
++        static let mahlzeitKH: Double = 35                      // Mahlzeit ab 35 g beendet den Modus
++        static let startKey = "Rude55.ResistenzModus.Start"
++        static let sperreKey = "Rude55.ResistenzModus.Sperre"
++    }
++
++    /// Startzeit des laufenden Resistenz-Modus (gespeichert, damit die 3 h auch nach einem App-Neustart gelten)
++    fileprivate var resistenzModusStart: Date? {
++        get { UserDefaults.standard.object(forKey: ResistenzModus.startKey) as? Date }
++        set { UserDefaults.standard.set(newValue, forKey: ResistenzModus.startKey) }
++    }
++
++    /// true nach dem Ende, bis der Wert einmal unter 180 war
++    fileprivate var resistenzModusGesperrt: Bool {
++        get { UserDefaults.standard.bool(forKey: ResistenzModus.sperreKey) }
++        set { UserDefaults.standard.set(newValue, forKey: ResistenzModus.sperreKey) }
++    }
++
++    fileprivate func resistenzModusAktiv(at datum: Date) -> Bool {
++        guard let start = resistenzModusStart else {
++            return false
++        }
++        let stunde = Calendar.current.component(.hour, from: datum)
++        return datum.timeIntervalSince(start) < ResistenzModus.maxDauer
++            && stunde >= ResistenzModus.startStunde
++            && stunde < ResistenzModus.endStunde
++    }
++
++    /// Faktor für diesen Zyklus: im Resistenz-Modus mindestens 130 % (0,77), sonst der dynamische ISF
++    fileprivate func resistenzModusFaktor(dynamisch: Double) -> Double {
++        guard resistenzModusAktiv(at: now()) else {
++            return dynamisch
++        }
++        return min(dynamisch, ResistenzModus.faktor)
++    }
++
++    fileprivate func beendeResistenzModus(grund: String) {
++        resistenzModusStart = nil
++        resistenzModusGesperrt = true
++        logger.default("Resistenz-Modus: Ende (%{public}@)", grund)
++    }
++
++    /// Prüft im Loop-Zyklus Ende und Start des Resistenz-Modus
++    fileprivate func pruefeResistenzModus(historicalGlucose: [HistoricalGlucoseValue]) {
++        let unit = HKUnit.milligramsPerDeciliter
++        let jetzt = now()
++
++        // aktueller Wert (nicht älter als 15 min) und Änderung in den letzten 30 min
++        var wert: Double?
++        var aenderung30: Double?
++        if let letzter = historicalGlucose.last,
++           jetzt.timeIntervalSince(letzter.startDate) <= LoopCoreConstants.inputDataRecencyInterval {
++            let aktuell = letzter.quantity.doubleValue(for: unit)
++            wert = aktuell
++            let vergleich = letzter.startDate.addingTimeInterval(-ResistenzModus.trendFenster)
++            if let frueher = historicalGlucose.last(where: { $0.startDate <= vergleich }),
++               vergleich.timeIntervalSince(frueher.startDate) <= TimeInterval(minutes: 10) {
++                aenderung30 = aktuell - frueher.quantity.doubleValue(for: unit)
++            }
++        }
++        let tiefInZweiStunden = historicalGlucose.contains(where: { $0.quantity.doubleValue(for: unit) <= ResistenzModus.tiefGrenze })
++        let iob = insulinOnBoard?.value
++        let overrideAktiv = settings.scheduleOverrideEnabled(at: jetzt)
++        let stunde = Calendar.current.component(.hour, from: jetzt)
++        let tagsueber = stunde >= ResistenzModus.startStunde && stunde < ResistenzModus.endStunde
++
++        // 1. Läuft der Modus: Ende prüfen
++        if let start = resistenzModusStart {
++            var grund: String?
++            if jetzt.timeIntervalSince(start) >= ResistenzModus.maxDauer {
++                grund = "3 h vorbei"
++            } else if !tagsueber {
++                grund = "Nachtzeit"
++            } else if wert == nil {
++                grund = "kein aktueller Wert"
++            } else if let wert = wert, wert < ResistenzModus.endeUnter {
++                grund = String(format: "Wert %.0f unter 180", wert)
++            } else if let aenderung = aenderung30, aenderung <= -ResistenzModus.abfallEnde {
++                grund = String(format: "Wert faellt, %.0f in 30 min", aenderung)
++            } else if iob == nil {
++                grund = "IOB unbekannt"
++            } else if let iob = iob, iob >= ResistenzModus.maxIOB {
++                grund = String(format: "IOB %.1f IE", iob)
++            } else if tiefInZweiStunden {
++                grund = "Wert <= 70"
++            } else if overrideAktiv {
++                grund = "Override gestartet"
++            } else if (recentCarbEntries ?? []).contains(where: {
++                max($0.startDate, $0.userCreatedDate ?? $0.startDate) >= start
++                    && $0.quantity.doubleValue(for: .gram()) >= ResistenzModus.mahlzeitKH
++            }) {
++                grund = "Mahlzeit ab 35 g"
++            }
++
++            guard let endeGrund = grund else {
++                return  // läuft weiter
++            }
++            beendeResistenzModus(grund: endeGrund)
++        }
++
++        // 2. Sperre lösen, sobald der Wert einmal unter 180 war
++        if resistenzModusGesperrt, let wert = wert, wert < ResistenzModus.endeUnter {
++            resistenzModusGesperrt = false
++            logger.default("Resistenz-Modus: wieder bereit (Wert %.0f)", wert)
++        }
++
++        // 3. Start prüfen
++        guard tagsueber, !resistenzModusGesperrt, !overrideAktiv, !tiefInZweiStunden,
++              let aktuellerWert = wert, aktuellerWert >= ResistenzModus.startSchwelle,
++              let aenderung = aenderung30, aenderung >= -ResistenzModus.maxAbfallStart,
++              let aktuellerIOB = iob, aktuellerIOB < ResistenzModus.maxIOB,
++              let cob = carbsOnBoard?.value,
++              let khFaktor = settings.carbRatioSchedule?.value(at: jetzt), khFaktor > 0,
++              let letzter = historicalGlucose.last
++        else {
++            return
++        }
++
++        // Wert seit 60 min durchgehend ab 200 (mindestens 50 min abgedeckt, höchstens kleine Lücken)
++        let fensterStart = letzter.startDate.addingTimeInterval(-ResistenzModus.startDauer)
++        let fenster = historicalGlucose.filter { $0.startDate >= fensterStart }
++        guard let erster = fenster.first,
++              erster.startDate <= fensterStart.addingTimeInterval(TimeInterval(minutes: 10)),
++              fenster.count >= 9,
++              fenster.allSatisfy({ $0.quantity.doubleValue(for: unit) >= ResistenzModus.startSchwelle })
++        else {
++            return
++        }
++
++        // Loop hat deutlich mehr Insulin an Bord, als die offenen KH brauchen, und trotzdem fällt der Wert nicht
++        let nettoIOB = aktuellerIOB - cob / khFaktor
++        guard nettoIOB >= ResistenzModus.minNettoIOB else {
++            return
++        }
++
++        resistenzModusStart = jetzt
++        logger.default("Resistenz-Modus: Start (Wert %.0f, IOB %.1f, COB %.0f, Netto-IOB %.1f)", aktuellerWert, aktuellerIOB, cob, nettoIOB)
++    }
++}
++
++
+ // MARK: - Custom (Rude55): Mahlzeit nach Tief
+ //
+ // Normalerweise gibt Loop erst dann zusätzliches Insulin (Auto-Bolus oder höhere Temp-Basalrate), wenn der niedrigste
+@@ -1429,8 +1604,14 @@ extension LoopDataManager {
+ 
+         _ = updateGroup.wait(timeout: .distantFuture)
+ 
++        // Custom (Rude55): Resistenz-Modus im Loop-Zyklus prüfen (Start und Ende)
++        if reason == .loop {
++            pruefeResistenzModus(historicalGlucose: historicalGlucose ?? [])
++        }
++
+         // Custom (Rude55): Faktor für den dynamischen ISF in diesem Zyklus festlegen
+-        let neuerISFFaktor = berechneDynamischenISFFaktor(historicalGlucose: historicalGlucose ?? [])
++        // (Resistenz-Modus: mindestens 130 %, nicht zusätzlich zum dynamischen ISF)
++        let neuerISFFaktor = resistenzModusFaktor(dynamisch: berechneDynamischenISFFaktor(historicalGlucose: historicalGlucose ?? []))
+         if neuerISFFaktor != dynamischerISFFaktor {
+             logger.default("Dynamischer ISF: Faktor %.2f (vorher %.2f)", neuerISFFaktor, dynamischerISFFaktor)
+             dynamischerISFFaktor = neuerISFFaktor
+-- 
+2.43.0
+
