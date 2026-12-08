@@ -43,7 +43,7 @@ index a2e9ae7..d047e72 100644
 +// MARK: - Custom (Rude55): Resistenz-Modus
 +//
 +// Bild 08.12.2026: Wert stundenlang bei 200-240, obwohl 14-17 IE aktiv sind. Loop rechnet das aktive Insulin voll,
-+// erwartet einen Absturz und das Insulin wirkt trotzdem kaum. Der dynamische ISF ist in dieser Lage aus (IOB-Deckel 15 IE).
++// erwartet einen Absturz und das Insulin wirkt trotzdem kaum. Der dynamische ISF war dabei aus (IOB-Deckel damals 15 IE).
 +// Ein normaler Override (z. B. 130 %) hilft hier wenig: Loop rechnet jede Dosis mit dem ISF zum Zeitpunkt der Abgabe,
 +// das schon aktive Insulin zählt also weiter voll.
 +// Deshalb: Erkennt Loop das Bild, rechnet es für höchstens 3 h mit 130 % Insulinbedarf (Faktor 0,77) über den

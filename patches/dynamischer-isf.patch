@@ -4,6 +4,11 @@ Date: Wed, 2 Dec 2026 10:32:36 +0100
 Subject: [PATCH] Dynamischer ISF bei Dauerhoch: 07-22 Uhr ab 180 mg/dL bis -25
  % (volle Staerke ab 230), KH-Faktor bleibt gleich
 
+Stand 08.12.2026:
+- IOB-Deckel hoeher: bis 15 IE volle Staerke, bis 20 IE stufenlos weniger,
+  ab 20 IE aus (vorher 12 / 15). Am 08.12. war der dynamische ISF bei
+  14-17 IE IOB trotz Dauerhoch praktisch aus. 20 IE wie im Resistenz-Modus.
+
 Stand 02.12.2026:
 - neu: die ausstehende KH-Wirkung wird mit demselben Faktor skaliert wie Insulin und ISF.
   Vorher rechnete Loop den KH-Anstieg mit dem normalen ISF aus, teilte ihn aber durch den
@@ -66,8 +71,8 @@ index c9aef28..397a127 100644
 +        static let trendTotzone: Double = 5                 // bis 5 mg/dL Abfall in 30 min: volle Stärke (Plateau)
 +        static let maxAbfall: Double = 20                   // in 30 min um 20 mg/dL gefallen -> aus (dazwischen stufenlos)
 +        static let tiefGrenze: Double = 70                  // Wert <= 70 in den letzten 2 h -> aus
-+        static let iobVollBis = 12.0                        // bis 12 IE aktivem Insulin volle Stärke ...
-+        static let maxIOB = 15.0                            // ... dann stufenlos weniger, ab 15 IE aus
++        static let iobVollBis = 15.0                        // bis 15 IE aktivem Insulin volle Stärke (08.12.2026: vorher 12) ...
++        static let maxIOB = 20.0                            // ... dann stufenlos weniger, ab 20 IE aus (08.12.2026: vorher 15)
 +        static let mahlzeitPause = TimeInterval(minutes: 30) // KH-Eintrag in den letzten 30 min -> aus (Mahlzeitenbolus zuerst)
 +    }
 +
@@ -119,7 +124,7 @@ index c9aef28..397a127 100644
 +            return 1.0
 +        }
 +
-+        // Deckel für aktives Insulin: bis 12 IE volle Stärke, bis 15 IE stufenlos weniger, ab 15 IE aus
++        // Deckel für aktives Insulin: bis 15 IE volle Stärke, bis 20 IE stufenlos weniger, ab 20 IE aus
 +        guard let iob = insulinOnBoard?.value, iob < DynamischerISF.maxIOB else {
 +            return 1.0
 +        }
