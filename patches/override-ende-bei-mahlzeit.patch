@@ -1,0 +1,160 @@
+From 5c606513e47f5850b282634dbc5445ac984961c3 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Tue, 8 Dec 2026 07:36:50 +0100
+Subject: [PATCH] Override-Ende bei Mahlzeit: Override mit mehr als 100 % endet
+ bei Mahlzeit ab 35 g
+
+Wird eine neue Mahlzeit ab 35 g eingetragen (Essenszeit hoechstens 60 min
+zurueck), endet ein laufender Override mit mehr als 100 % Insulinbedarf sofort.
+Im Bolus-Bildschirm passiert das, bevor die Bolus-Empfehlung berechnet wird,
+damit der Essensbolus ohne die Verschaerfung gerechnet wird. Sonst beim
+Speichern der KH (auch Remote per LoopFollow/Nightscout und Watch).
+Overrides mit weniger Insulin (Sport, Hoch-Override), reine Ziel-Overrides
+und das Bearbeiten bestehender KH-Eintraege bleiben unveraendert.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01N8jNL3F75tCFHE57QpP3N1
+---
+ ...aManager+BolusEntryViewModelDelegate.swift |  5 ++
+ Loop/Loop/Managers/LoopDataManager.swift      | 58 +++++++++++++++++++
+ .../View Models/BolusEntryViewModel.swift     | 18 ++++++
+ 3 files changed, 81 insertions(+)
+
+diff --git a/Loop/Loop/Extensions/DeviceDataManager+BolusEntryViewModelDelegate.swift b/Loop/Loop/Extensions/DeviceDataManager+BolusEntryViewModelDelegate.swift
+index 25173f9..815e48b 100644
+--- a/Loop/Loop/Extensions/DeviceDataManager+BolusEntryViewModelDelegate.swift
++++ b/Loop/Loop/Extensions/DeviceDataManager+BolusEntryViewModelDelegate.swift
+@@ -43,6 +43,11 @@ extension DeviceDataManager: BolusEntryViewModelDelegate, ManualDoseViewModelDel
+         loopManager.addCarbEntry(carbEntry, replacing: replacingEntry, completion: completion)
+     }
+ 
++    // Custom (Rude55): Override-Ende bei Mahlzeit, aufgerufen vom Bolus-Bildschirm
++    func beendeErhoehtenOverrideBeiMahlzeit(_ carbEntry: NewCarbEntry) -> Bool {
++        return loopManager.beendeErhoehtenOverrideBeiMahlzeit(carbEntry, quelle: "Bolus-Bildschirm")
++    }
++
+     func storeManualBolusDosingDecision(_ bolusDosingDecision: BolusDosingDecision, withDate date: Date) {
+         loopManager.storeManualBolusDosingDecision(bolusDosingDecision, withDate: date)
+     }
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index d57d079..a2e9ae7 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -814,6 +814,57 @@ extension LoopDataManager {
+ }
+ 
+ 
++// MARK: - Custom (Rude55): Override-Ende bei Mahlzeit
++//
++// Ein Override mit mehr Insulin (z. B. 120 %) macht ISF und KH-Faktor schärfer. Läuft er beim Essen noch,
++// bekommt die Mahlzeit diese Verschärfung mit ab (07.12.2026: Pizza 110 g bei laufendem 120-%-Override -> Tief auf 60).
++// Deshalb: Wird eine neue Mahlzeit ab 35 g eingetragen, endet ein laufender Override mit mehr als 100 % sofort.
++// Im Bolus-Bildschirm passiert das, bevor die Bolus-Empfehlung berechnet wird; sonst beim Speichern der KH
++// (auch Remote per LoopFollow/Nightscout und Watch).
++// Overrides mit weniger Insulin (Sport, Hoch-Override) und Overrides nur mit Zielbereich bleiben unverändert.
++extension LoopDataManager {
++
++    fileprivate enum OverrideEndeBeiMahlzeit {
++        static let minKH: Double = 35                           // ab 35 g (Tiefbehandlung mit 10-20 g zählt nicht)
++        static let maxAlter = TimeInterval(minutes: 60)         // Essenszeit höchstens 60 min zurück (keine Nachträge)
++    }
++
++    /// Beendet einen laufenden Override mit mehr als 100 % Insulinbedarf, wenn eine Mahlzeit ab 35 g eingetragen wird.
++    /// - Returns: true, wenn ein Override beendet wurde
++    @discardableResult
++    func beendeErhoehtenOverrideBeiMahlzeit(_ carbEntry: NewCarbEntry, quelle: String) -> Bool {
++        let jetzt = now()
++        let kh = carbEntry.quantity.doubleValue(for: .gram())
++
++        guard kh >= OverrideEndeBeiMahlzeit.minKH,
++              carbEntry.startDate >= jetzt.addingTimeInterval(-OverrideEndeBeiMahlzeit.maxAlter)
++        else {
++            return false
++        }
++
++        var beendeterFaktor: Double?
++        mutateSettings { settings in
++            guard let override = settings.scheduleOverride,
++                  override.isActive(at: jetzt),
++                  let faktor = override.settings.insulinNeedsScaleFactor,
++                  faktor > 1.0
++            else {
++                return
++            }
++            beendeterFaktor = faktor
++            settings.clearOverride()
++        }
++
++        guard let faktor = beendeterFaktor else {
++            return false
++        }
++
++        logger.default("Override-Ende bei Mahlzeit (%{public}@): %.0f g KH, Override mit %.0f Prozent beendet", quelle, kh, faktor * 100)
++        return true
++    }
++}
++
++
+ // MARK: - Intake
+ extension LoopDataManager {
+     /// Adds and stores glucose samples
+@@ -918,6 +969,11 @@ extension LoopDataManager {
+                         settings.clearOverride(matching: .preMeal)
+                     }
+ 
++                    // Custom (Rude55): Override mit mehr Insulin endet bei neuer Mahlzeit ab 35 g
++                    if replacingEntry == nil {
++                        self.beendeErhoehtenOverrideBeiMahlzeit(carbEntry, quelle: "Eintrag")
++                    }
++
+                     self.carbEffect = nil
+                     self.carbsOnBoard = nil
+                     completion(.success(storedCarbEntry))
+@@ -2890,6 +2946,8 @@ extension LoopDataManager: ServicesManagerDelegate {
+             carbStore.addCarbEntry(carbEntry) { result in
+                 switch result {
+                 case .success(let storedCarbEntry):
++                    // Custom (Rude55): Override mit mehr Insulin endet bei Mahlzeit ab 35 g (Remote)
++                    self.beendeErhoehtenOverrideBeiMahlzeit(carbEntry, quelle: "Remote")
+                     continuation.resume(returning: storedCarbEntry)
+                 case .failure(let error):
+                     continuation.resume(throwing: error)
+diff --git a/Loop/Loop/View Models/BolusEntryViewModel.swift b/Loop/Loop/View Models/BolusEntryViewModel.swift
+index 20735e7..beeb8df 100644
+--- a/Loop/Loop/View Models/BolusEntryViewModel.swift	
++++ b/Loop/Loop/View Models/BolusEntryViewModel.swift	
+@@ -54,6 +54,16 @@ protocol BolusEntryViewModelDelegate: AnyObject {
+     func roundBolusVolume(units: Double) -> Double
+ 
+     func updateRemoteRecommendation()
++
++    // Custom (Rude55): Override-Ende bei Mahlzeit (siehe LoopDataManager)
++    func beendeErhoehtenOverrideBeiMahlzeit(_ carbEntry: NewCarbEntry) -> Bool
++}
++
++extension BolusEntryViewModelDelegate {
++    // Custom (Rude55): Standard ohne Wirkung (z. B. für Test-Delegates)
++    func beendeErhoehtenOverrideBeiMahlzeit(_ carbEntry: NewCarbEntry) -> Bool {
++        return false
++    }
+ }
+ 
+ @MainActor
+@@ -199,6 +209,14 @@ final class BolusEntryViewModel: ObservableObject {
+     }
+ 
+     public func generateRecommendationAndStartObserving() async {
++        // Custom (Rude55): Bei neuer Mahlzeit ab 35 g einen Override mit mehr Insulin beenden,
++        // bevor die Bolus-Empfehlung berechnet wird
++        if originalCarbEntry == nil,
++           let potentialCarbEntry = potentialCarbEntry,
++           delegate?.beendeErhoehtenOverrideBeiMahlzeit(potentialCarbEntry) == true {
++            updateSettings()
++        }
++
+         await update()
+ 
+         // Only start observing after first update is complete
+-- 
+2.43.0
+
