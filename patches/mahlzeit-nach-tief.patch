@@ -156,7 +156,7 @@ index 8122c3e..a94e2fd 100644
                      basalRates: basalRateSchedule!,
                      maxAutomaticBolus: maxAutomaticBolus,
 -                    partialApplicationFactor: effectiveBolusApplicationFactor * self.timeBasedDoseApplicationFactor,
-+                    partialApplicationFactor: mahlzeitFaktor * self.timeBasedDoseApplicationFactor,
++                    partialApplicationFactor: min(mahlzeitFaktor, severeLowBolusFactorCap ?? .infinity) * self.timeBasedDoseApplicationFactor, // Custom (Rude55): Auto-Bolus-Sperre 30-60 min -> max. 25 %
                      lastTempBasal: lastTempBasal,
                      volumeRounder: volumeRounder,
                      rateRounder: rateRounder,

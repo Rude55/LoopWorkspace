@@ -1,28 +1,30 @@
 From 2e946b732cdb22660a8d0b844b52435595074a4c Mon Sep 17 00:00:00 2001
 From: x <x@x>
-Date: Sun, 29 Nov 2026 21:25:55 +0100
-Subject: [PATCH] Auto-Bolus-Sperre: 60 min nach Wert <= 65 mg/dL nur
- Temp-Basal, Mahlzeit ab 35 g hebt sie auf
+Date: Thu, 10 Dec 2026 16:45:00 +0100
+Subject: [PATCH] Auto-Bolus-Sperre: nach Wert <= 65 mg/dL 30 min nur
+ Temp-Basal, 30-60 min Auto-Boli mit max. 25 %, Mahlzeit ab 35 g hebt sie auf
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01N8jNL4HrKhwjqp324wr8rb
 ---
- Loop/Managers/LoopDataManager.swift | 37 ++++++++++++++++++++++++++++-
- 1 file changed, 36 insertions(+), 1 deletion(-)
+ Loop/Managers/LoopDataManager.swift | 45 ++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 44 insertions(+), 1 deletion(-)
 
 diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
-index c9aef28..3cc180c 100644
+index c9aef28..e228a73 100644
 --- a/Loop/Loop/Managers/LoopDataManager.swift
 +++ b/Loop/Loop/Managers/LoopDataManager.swift
-@@ -67,6 +67,15 @@ final class LoopDataManager {
+@@ -67,6 +67,18 @@ final class LoopDataManager {
  
      private var timeBasedDoseApplicationFactor: Double = 1.0
  
 +    // Custom (Rude55): Auto-Bolus-Sperre nach schwerem Tief.
-+    // War in den letzten 60 min ein Wert von 65 mg/dL oder tiefer, dosiert Loop wie bei "Nur temporäre Basalrate".
-+    // Ausnahme: Mahlzeit ab 35 g (KH-Einträge ab 30 min vor dem Tief zusammengezählt) -> Sperre endet.
++    // Nach einem Wert von 65 mg/dL oder tiefer: in den ersten 30 min dosiert Loop wie bei "Nur temporäre Basalrate",
++    // von 30 bis 60 min laufen Auto-Boli mit höchstens 25 % der Empfehlung, danach wieder normal (GBPA).
++    // Ausnahme: Mahlzeit ab 35 g (KH-Einträge ab 30 min vor dem Tief zusammengezählt) -> Sperre endet ganz.
 +    private static let severeLowThresholdMgdL: Double = 65
 +    private static let severeLowAutoBolusLockout = TimeInterval(minutes: 60)
++    private static let severeLowFullLockout = TimeInterval(minutes: 30)
++    private static let severeLowReducedBolusFactor: Double = 0.25
 +    private static let severeLowMealCarbGrams: Double = 35
 +    private static let severeLowMealLookback = TimeInterval(minutes: 30)
 +    private var lastSevereLowGlucoseDate: Date?
@@ -30,7 +32,7 @@ index c9aef28..3cc180c 100644
      private var insulinOnBoard: InsulinValue?
      
      private var liveActivityManager: LiveActivityManagerProxy?
-@@ -988,6 +997,7 @@ extension LoopDataManager {
+@@ -988,6 +1000,7 @@ extension LoopDataManager {
          // Fetch glucose effects as far back as we want to make retroactive analysis and historical glucose for dosing decision
          var historicalGlucose: [HistoricalGlucoseValue]?
          var latestGlucoseDate: Date?
@@ -38,7 +40,7 @@ index c9aef28..3cc180c 100644
          updateGroup.enter()
          glucoseStore.getGlucoseSamples(start: min(historicalGlucoseStartDate, inputDataRecencyStartDate), end: nil) { (result) in
              switch result {
-@@ -998,6 +1008,10 @@ extension LoopDataManager {
+@@ -998,6 +1011,10 @@ extension LoopDataManager {
              case .success(let samples):
                  historicalGlucose = samples.filter { $0.startDate >= historicalGlucoseStartDate }.map { HistoricalGlucoseValue(startDate: $0.startDate, quantity: $0.quantity) }
                  latestGlucoseDate = samples.last?.startDate
@@ -49,7 +51,7 @@ index c9aef28..3cc180c 100644
              }
              updateGroup.leave()
          }
-@@ -1009,6 +1023,9 @@ extension LoopDataManager {
+@@ -1009,6 +1026,9 @@ extension LoopDataManager {
              return (dosingDecision, .missingDataError(.glucose))
          }
  
@@ -59,13 +61,14 @@ index c9aef28..3cc180c 100644
          let retrospectiveStart = lastGlucoseDate.addingTimeInterval(-type(of: retrospectiveCorrection).retrospectionInterval)
  
          let earliestEffectDate = Date(timeInterval: .hours(-24), since: now())
-@@ -1815,7 +1832,25 @@ extension LoopDataManager {
+@@ -1815,7 +1835,30 @@ extension LoopDataManager {
              let automaticDosingIOBLimit = maxBolus! * 2.0
              let iobHeadroom = automaticDosingIOBLimit - self.insulinOnBoard!.value
  
 -            switch settings.automaticDosingStrategy {
-+            // Custom (Rude55): nach einem Wert <= 65 mg/dL für 60 min keine Auto-Boli, nur Temp-Basal
++            // Custom (Rude55): nach einem Wert <= 65 mg/dL 30 min nur Temp-Basal, danach bis 60 min Auto-Boli mit höchstens 25 %
 +            var effectiveDosingStrategy = settings.automaticDosingStrategy
++            var severeLowBolusFactorCap: Double? = nil
 +            if effectiveDosingStrategy == .automaticBolus,
 +               let severeLowDate = lastSevereLowGlucoseDate,
 +               now().timeIntervalSince(severeLowDate) < LoopDataManager.severeLowAutoBolusLockout {
@@ -76,6 +79,10 @@ index c9aef28..3cc180c 100644
 +                    .reduce(0.0) { $0 + $1.quantity.doubleValue(for: .gram()) }
 +                if mealCarbGrams >= LoopDataManager.severeLowMealCarbGrams {
 +                    self.logger.default("Auto-Bolus-Sperre aufgehoben: %.0f g KH seit %{public}@", mealCarbGrams, String(describing: mealWindowStart))
++                } else if now().timeIntervalSince(severeLowDate) >= LoopDataManager.severeLowFullLockout {
++                    // Custom (Rude55): ab 30 min nach dem Tief Auto-Boli wieder erlaubt, aber höchstens 25 % je Auto-Bolus
++                    severeLowBolusFactorCap = LoopDataManager.severeLowReducedBolusFactor
++                    self.logger.default("Auto-Bolus reduziert (max. %.0f Prozent): Wert <= %.0f mg/dL um %{public}@", LoopDataManager.severeLowReducedBolusFactor * 100, LoopDataManager.severeLowThresholdMgdL, String(describing: severeLowDate))
 +                } else {
 +                    effectiveDosingStrategy = .tempBasalOnly
 +                    self.logger.default("Auto-Bolus gesperrt: Wert <= %.0f mg/dL um %{public}@", LoopDataManager.severeLowThresholdMgdL, String(describing: severeLowDate))
