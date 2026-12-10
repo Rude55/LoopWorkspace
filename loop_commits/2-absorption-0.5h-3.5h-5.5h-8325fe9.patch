@@ -1,0 +1,27 @@
+From 8325fe9c9e76e4aa0e4c5ef5412f93fa8fbceda0 Mon Sep 17 00:00:00 2001
+From: Rude55 <147969775+Rude55@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 16:38:10 +0100
+Subject: [PATCH] Change carb absorption times to 0.5h / 3.5h / 5.5h
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01N8jNL3454zuUVH31ZXrqfE
+---
+ LoopCore/LoopCoreConstants.swift | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/LoopCore/LoopCoreConstants.swift b/LoopCore/LoopCoreConstants.swift
+index 577c9cd..5fdd9f2 100644
+--- a/LoopCore/LoopCoreConstants.swift
++++ b/LoopCore/LoopCoreConstants.swift
+@@ -16,7 +16,7 @@ public enum LoopCoreConstants {
+     /// The amount of time in the future a glucose value should be considered valid
+     public static let futureGlucoseDataInterval = TimeInterval(minutes: 5)
+ 
+-    public static let defaultCarbAbsorptionTimes: CarbStore.DefaultAbsorptionTimes = (fast: .minutes(30), medium: .hours(4), slow: .hours(6))
++    public static let defaultCarbAbsorptionTimes: CarbStore.DefaultAbsorptionTimes = (fast: .minutes(30), medium: .hours(3.5), slow: .hours(5.5))
+ 
+     /// How much historical glucose to include in a dosing decision
+     /// Somewhat arbitrary, but typical maximum visible in bolus glucose preview
+-- 
+2.43.0
+

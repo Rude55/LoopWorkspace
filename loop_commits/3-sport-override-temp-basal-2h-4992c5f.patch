@@ -1,0 +1,73 @@
+From 4992c5f918e7eb7f082c180d628c11a3c61cbe6d Mon Sep 17 00:00:00 2001
+From: Rude55 <147969775+Rude55@users.noreply.github.com>
+Date: Tue, 24 Nov 2026 20:46:32 +0100
+Subject: [PATCH] Sport-Override: Temp-Basal bis 2h
+
+---
+ Loop/Managers/LoopDataManager.swift | 43 ++++++++++++++++++++++++++++-
+ 1 file changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/Loop/Managers/LoopDataManager.swift b/Loop/Managers/LoopDataManager.swift
+index c9aef28..dee3231 100644
+--- a/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Managers/LoopDataManager.swift
+@@ -1910,7 +1910,7 @@ extension LoopDataManager {
+         updateGroup.enter()
+         var delegateError: LoopError?
+ 
+-        delegate?.loopDataManager(self, didRecommend: recommendedDose) { (error) in
++        delegate?.loopDataManager(self, didRecommend: sportVerlaengert(recommendedDose)) { (error) in
+             delegateError = error
+             updateGroup.leave()
+         }
+@@ -1922,6 +1922,47 @@ extension LoopDataManager {
+         
+         return delegateError
+     }
++
++    // MARK: - Eigene Anpassung: Sport-Override mit laengerer Temp-Basalrate
++    // Waehrend eines Overrides ohne erhoehten Insulinbedarf (z. B. Sport) wird die
++    // temporaere Basalrate laenger als 30 min an den Pod geschickt, damit sie bei
++    // fehlender Handyverbindung weiterlaeuft. Nur Raten bis zur normalen
++    // Profil-Basalrate, also nie mehr als das, worauf der Pod sonst zurueckfaellt.
++    private func sportVerlaengert(_ dose: (recommendation: AutomaticDoseRecommendation, date: Date)) -> (recommendation: AutomaticDoseRecommendation, date: Date) {
++        let maxDauer = TimeInterval(hours: 2)         // Raten ab der Haelfte der Profilrate
++        let maxDauerNiedrig = TimeInterval(hours: 1)  // Raten darunter, auch 0 IE/h
++        let niedrigGrenze = 0.5                       // Anteil der Profil-Basalrate
++
++        let jetzt = now()
++
++        guard let temp = dose.recommendation.basalAdjustment,
++              temp.duration > 0,                                         // Abbruch-Befehl nie verlaengern
++              temp.duration <= TimeInterval(minutes: 30),
++              let override = settings.scheduleOverride,
++              override.isActive(at: jetzt),
++              (override.settings.insulinNeedsScaleFactor ?? 1.0) <= 1.0, // 120-%-Override bleibt bei 30 min
++              let profilRate = settings.basalRateSchedule?.value(at: jetzt),
++              temp.unitsPerHour <= profilRate + 0.001                    // nie ueber Profil-Basalrate
++        else {
++            return dose
++        }
++
++        let grenze = temp.unitsPerHour < profilRate * niedrigGrenze ? maxDauerNiedrig : maxDauer
++        let restOverride = override.scheduledEndDate.timeIntervalSince(jetzt)
++        let dauer = max(temp.duration, min(grenze, restOverride))
++
++        guard dauer > temp.duration else {
++            return dose
++        }
++
++        logger.default("Sport-Override: Temp-Basal verlaengert: %{public}@", String(format: "%.2f IE/h fuer %.0f min", temp.unitsPerHour, dauer.minutes))
++
++        let verlaengert = AutomaticDoseRecommendation(
++            basalAdjustment: TempBasalRecommendation(unitsPerHour: temp.unitsPerHour, duration: dauer),
++            bolusUnits: dose.recommendation.bolusUnits
++        )
++        return (recommendation: verlaengert, date: dose.date)
++    }
+     
+     /// Ensures that the current temp basal is at or below the proposed max temp basal, and if not, cancel it before proceeding.
+     /// Calls the completion with `nil` if successful, or an `error` if canceling the active temp basal fails.
+-- 
+2.43.0
+

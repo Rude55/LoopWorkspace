@@ -1,0 +1,37 @@
+From f4cad13d5364e98330f590a2aace94f2a53ada65 Mon Sep 17 00:00:00 2001
+From: Rude55 <147969775+Rude55@users.noreply.github.com>
+Date: Wed, 25 Nov 2026 08:28:05 +0100
+Subject: [PATCH] Auf 3herweitert
+
+---
+ Loop/Managers/LoopDataManager.swift | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/Loop/Managers/LoopDataManager.swift b/Loop/Managers/LoopDataManager.swift
+index dee3231..726feb0 100644
+--- a/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Managers/LoopDataManager.swift
+@@ -1929,7 +1929,7 @@ extension LoopDataManager {
+     // fehlender Handyverbindung weiterlaeuft. Nur Raten bis zur normalen
+     // Profil-Basalrate, also nie mehr als das, worauf der Pod sonst zurueckfaellt.
+     private func sportVerlaengert(_ dose: (recommendation: AutomaticDoseRecommendation, date: Date)) -> (recommendation: AutomaticDoseRecommendation, date: Date) {
+-        let maxDauer = TimeInterval(hours: 2)         // Raten ab der Haelfte der Profilrate
++        let maxDauer = TimeInterval(hours: 3)         // Raten ab der Haelfte der Profilrate
+         let maxDauerNiedrig = TimeInterval(hours: 1)  // Raten darunter, auch 0 IE/h
+         let niedrigGrenze = 0.5                       // Anteil der Profil-Basalrate
+ 
+@@ -1947,9 +1947,9 @@ extension LoopDataManager {
+             return dose
+         }
+ 
+-        let grenze = temp.unitsPerHour < profilRate * niedrigGrenze ? maxDauerNiedrig : maxDauer
++        let grenze = temp.unitsPerHour < profilRate * (override.settings.insulinNeedsScaleFactor ?? 1.0) * niedrigGrenze ? maxDauerNiedrig : maxDauer
+         let restOverride = override.scheduledEndDate.timeIntervalSince(jetzt)
+-        let dauer = max(temp.duration, min(grenze, restOverride))
++        let dauer = max(temp.duration, (min(grenze, restOverride) / 1800).rounded(.down) * 1800)
+ 
+         guard dauer > temp.duration else {
+             return dose
+-- 
+2.43.0
+
