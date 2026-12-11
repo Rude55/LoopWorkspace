@@ -1,0 +1,369 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Fri, 11 Dec 2026 20:51:50 +0100
+Subject: [PATCH] Status-Anzeige: dynamischer ISF und Resistenz-Modus sichtbar
+ machen
+
+Zeigt im Loop-Hauptbildschirm hinter Eventually, ob der dynamische ISF / Resistenz-Modus wirkt und wenn nicht, warum (bei Wert ab 180). Bei jeder Zustandsaenderung wird eine Notiz vorgemerkt, die der NightscoutService als Nightscout-Notiz hochlaedt (sichtbar in LoopFollow).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Loop/Loop/Managers/LoopDataManager.swift      | 149 ++++++++++++++++--
+ .../StatusTableViewController.swift           |   7 +-
+ .../NightscoutService.swift                   |  43 +++++
+ 3 files changed, 185 insertions(+), 14 deletions(-)
+
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index e41841d..e8def9b 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -62,6 +62,11 @@ final class LoopDataManager {
+     // Wird in jedem Loop-Zyklus in update() neu berechnet (siehe "Dynamischer ISF" weiter unten).
+     private var dynamischerISFFaktor: Double = 1.0
+ 
++    // Custom (Rude55): Status-Anzeige. Warum der dynamische ISF gerade aus ist (nil = aktiv) und warum der
++    // Resistenz-Modus nicht startet (nil = läuft oder Startbedingungen erfüllt). Wird in update() gesetzt.
++    private var dynamischerISFGrund: String? = nil
++    private var resistenzModusGrund: String? = nil
++
+     // Custom (Rude55): Glukoseverlauf der letzten 2 h für "Mahlzeit nach Tief" (wird in update() gesetzt)
+     private var mahlzeitNachTiefVerlauf: [HistoricalGlucoseValue] = []
+ 
+@@ -640,6 +645,7 @@ extension LoopDataManager {
+         // nur tagsüber
+         let stunde = Calendar.current.component(.hour, from: jetzt)
+         guard stunde >= DynamischerISF.startStunde, stunde < DynamischerISF.endStunde else {
++            dynamischerISFGrund = "Nacht"
+             return 1.0
+         }
+ 
+@@ -647,15 +653,18 @@ extension LoopDataManager {
+         guard let letzter = historicalGlucose.last,
+               jetzt.timeIntervalSince(letzter.startDate) <= LoopCoreConstants.inputDataRecencyInterval
+         else {
++            dynamischerISFGrund = "kein Wert"
+             return 1.0
+         }
+         let wert = letzter.quantity.doubleValue(for: unit)
+         guard wert >= DynamischerISF.schwelle else {
++            dynamischerISFGrund = "unter 180"
+             return 1.0
+         }
+ 
+         // kein Tief in den letzten 2 h (Anstieg nach Tiefbehandlung nicht verstärken)
+         guard !historicalGlucose.contains(where: { $0.quantity.doubleValue(for: unit) <= DynamischerISF.tiefGrenze }) else {
++            dynamischerISFGrund = "Tief < 2 h"
+             return 1.0
+         }
+ 
+@@ -664,12 +673,14 @@ extension LoopDataManager {
+         guard let frueher = historicalGlucose.last(where: { $0.startDate <= vergleichsZeitpunkt }),
+               vergleichsZeitpunkt.timeIntervalSince(frueher.startDate) <= TimeInterval(minutes: 10)
+         else {
++            dynamischerISFGrund = "kein Trend"
+             return 1.0
+         }
+         // steigt, bleibt gleich oder fällt um höchstens 5 mg/dL: 1.0, fällt stärker: stufenlos weniger, ab 20 mg/dL in 30 min: 0
+         let aenderung = wert - frueher.quantity.doubleValue(for: unit)
+         let trendGewicht = min(max((aenderung + DynamischerISF.maxAbfall) / (DynamischerISF.maxAbfall - DynamischerISF.trendTotzone), 0), 1)
+         guard trendGewicht > 0 else {
++            dynamischerISFGrund = "fällt"
+             return 1.0
+         }
+ 
+@@ -677,11 +688,13 @@ extension LoopDataManager {
+         if let override = settings.scheduleOverride,
+            override.isActive(at: jetzt),
+            (override.settings.insulinNeedsScaleFactor ?? 1.0) < 1.0 {
++            dynamischerISFGrund = "Override"
+             return 1.0
+         }
+ 
+         // Deckel für aktives Insulin: bis 15 IE volle Stärke, bis 20 IE stufenlos weniger, ab 20 IE aus
+         guard let iob = insulinOnBoard?.value, iob < DynamischerISF.maxIOB else {
++            dynamischerISFGrund = insulinOnBoard == nil ? "IOB fehlt" : "IOB ab 20"
+             return 1.0
+         }
+         let iobGewicht = min(max((DynamischerISF.maxIOB - iob) / (DynamischerISF.maxIOB - DynamischerISF.iobVollBis), 0), 1)
+@@ -689,11 +702,13 @@ extension LoopDataManager {
+         // nicht direkt nach dem Essen: in den ersten 30 min nach einem KH-Eintrag soll erst der Mahlzeitenbolus wirken
+         let mahlzeitGrenze = jetzt.addingTimeInterval(-DynamischerISF.mahlzeitPause)
+         guard !(recentCarbEntries ?? []).contains(where: { $0.startDate >= mahlzeitGrenze }) else {
++            dynamischerISFGrund = "Mahlzeit"
+             return 1.0
+         }
+ 
+         // 180 -> 1.0, 230 und mehr -> 0.75, dazwischen linear
+         let hoehenAnteil = min(max((wert - DynamischerISF.schwelle) / (DynamischerISF.vollAb - DynamischerISF.schwelle), 0), 1)
++        dynamischerISFGrund = nil
+         return 1.0 - (1.0 - DynamischerISF.minFaktor) * hoehenAnteil * trendGewicht * iobGewicht
+     }
+ 
+@@ -867,6 +882,7 @@ extension LoopDataManager {
+             }
+ 
+             guard let endeGrund = grund else {
++                resistenzModusGrund = nil  // Custom (Rude55): Status-Anzeige
+                 return  // läuft weiter
+             }
+             beendeResistenzModus(grund: endeGrund)
+@@ -878,17 +894,20 @@ extension LoopDataManager {
+             logger.default("Resistenz-Modus: wieder bereit (Wert %.0f)", wert)
+         }
+ 
+-        // 3. Start prüfen
+-        guard tagsueber, !resistenzModusGesperrt, !overrideAktiv, !tiefInZweiStunden,
+-              let aktuellerWert = wert, aktuellerWert >= ResistenzModus.startSchwelle,
+-              let aenderung = aenderung30, aenderung >= -ResistenzModus.maxAbfallStart,
+-              let aktuellerIOB = iob, aktuellerIOB < ResistenzModus.maxIOB,
+-              let cob = carbsOnBoard?.value,
+-              let khFaktor = settings.carbRatioSchedule?.value(at: jetzt), khFaktor > 0,
+-              let letzter = historicalGlucose.last
+-        else {
+-            return
+-        }
++        // 3. Start prüfen (Custom (Rude55): einzeln, damit die Status-Anzeige den Grund zeigen kann)
++        guard tagsueber else { resistenzModusGrund = "Nacht"; return }
++        guard !resistenzModusGesperrt else { resistenzModusGrund = "gesperrt bis unter 180"; return }
++        guard !overrideAktiv else { resistenzModusGrund = "Override"; return }
++        guard !tiefInZweiStunden else { resistenzModusGrund = "Tief < 2 h"; return }
++        guard let aktuellerWert = wert else { resistenzModusGrund = "kein Wert"; return }
++        guard aktuellerWert >= ResistenzModus.startSchwelle else { resistenzModusGrund = "unter 200"; return }
++        guard let aenderung = aenderung30 else { resistenzModusGrund = "kein Trend"; return }
++        guard aenderung >= -ResistenzModus.maxAbfallStart else { resistenzModusGrund = "fällt"; return }
++        guard let aktuellerIOB = iob else { resistenzModusGrund = "IOB fehlt"; return }
++        guard aktuellerIOB < ResistenzModus.maxIOB else { resistenzModusGrund = "IOB ab 20"; return }
++        guard let cob = carbsOnBoard?.value else { resistenzModusGrund = "COB fehlt"; return }
++        guard let khFaktor = settings.carbRatioSchedule?.value(at: jetzt), khFaktor > 0 else { resistenzModusGrund = "KH-Faktor fehlt"; return }
++        guard let letzter = historicalGlucose.last else { resistenzModusGrund = "kein Wert"; return }
+ 
+         // Wert seit 60 min durchgehend ab 200 (mindestens 50 min abgedeckt, höchstens kleine Lücken)
+         let fensterStart = letzter.startDate.addingTimeInterval(-ResistenzModus.startDauer)
+@@ -898,21 +917,121 @@ extension LoopDataManager {
+               fenster.count >= 9,
+               fenster.allSatisfy({ $0.quantity.doubleValue(for: unit) >= ResistenzModus.startSchwelle })
+         else {
++            resistenzModusGrund = "noch keine 60 min ab 200"
+             return
+         }
+ 
+         // Loop hat deutlich mehr Insulin an Bord, als die offenen KH brauchen, und trotzdem fällt der Wert nicht
+         let nettoIOB = aktuellerIOB - cob / khFaktor
+         guard nettoIOB >= ResistenzModus.minNettoIOB else {
++            resistenzModusGrund = "Netto-IOB unter 5"
+             return
+         }
+ 
++        resistenzModusGrund = nil
+         resistenzModusStart = jetzt
+         logger.default("Resistenz-Modus: Start (Wert %.0f, IOB %.1f, COB %.0f, Netto-IOB %.1f)", aktuellerWert, aktuellerIOB, cob, nettoIOB)
+     }
+ }
+ 
+ 
++// MARK: - Custom (Rude55): Status-Anzeige
++//
++// Zeigt, ob der dynamische ISF und der Resistenz-Modus gerade wirken, und wenn nicht, warum:
++// - im Hauptbildschirm hinter "Eventually ..." (nur bei Wert ab 180 oder wenn ein Faktor wirkt)
++// - als Notiz in Nightscout (sichtbar in LoopFollow), wenn sich der Zustand ändert. Die Notiz wird hier nur
++//   vorgemerkt; der NightscoutService lädt sie beim nächsten Upload hoch (gleicher Schlüssel dort).
++// Messwerte stehen nur im Notiztext, nicht im Zustand, damit nicht jeder Zyklus eine Notiz erzeugt.
++enum StatusAnzeige {
++    static let kurztextKey = "Rude55.StatusAnzeige.Kurztext"
++    static let datumKey = "Rude55.StatusAnzeige.Datum"
++    static let zustandKey = "Rude55.StatusAnzeige.Zustand"
++    static let notizenKey = "Rude55.StatusAnzeige.Notizen"     // auch in NightscoutService.swift
++    static let maxNotizen = 20
++
++    /// Kurztext für den Hauptbildschirm (nil, wenn nichts anzuzeigen ist oder der Stand älter als 15 min ist)
++    static var aktuellerKurztext: String? {
++        guard let datum = UserDefaults.standard.object(forKey: datumKey) as? Date,
++              Date().timeIntervalSince(datum) <= TimeInterval(minutes: 15),
++              let text = UserDefaults.standard.string(forKey: kurztextKey),
++              !text.isEmpty
++        else {
++            return nil
++        }
++        return text
++    }
++
++    static func faktorText(_ faktor: Double) -> String {
++        return String(format: "×%.2f", faktor).replacingOccurrences(of: ".", with: ",")
++    }
++}
++
++extension LoopDataManager {
++
++    /// Wird in jedem Loop-Zyklus nach der Berechnung des Faktors aufgerufen
++    fileprivate func aktualisiereStatusAnzeige(faktor: Double, dynamisch: Double, historicalGlucose: [HistoricalGlucoseValue]) {
++        let defaults = UserDefaults.standard
++        let wert = historicalGlucose.last?.quantity.doubleValue(for: .milligramsPerDeciliter)
++        let resistenz = resistenzModusAktiv(at: now())
++
++        // 1. Kurztext für den Hauptbildschirm
++        var kurztext = ""
++        if resistenz {
++            kurztext = "ISF \(StatusAnzeige.faktorText(faktor)) · Resistenz"
++        } else if faktor < 1.0 {
++            kurztext = "ISF \(StatusAnzeige.faktorText(faktor))"
++        } else if let wert = wert, wert >= 180 {
++            kurztext = "ISF normal (\(dynamischerISFGrund ?? "?"))"
++        }
++        defaults.set(kurztext, forKey: StatusAnzeige.kurztextKey)
++        defaults.set(now(), forKey: StatusAnzeige.datumKey)
++
++        // 2. Zustand für Notizen (nur Kategorien und Gründe, keine Messwerte)
++        let ruhigeGruende: Set<String> = ["unter 180", "Nacht"]
++        var teile: [String] = []
++        if dynamisch < 1.0 {
++            teile.append("Dyn. ISF an")
++        } else if let grund = dynamischerISFGrund, !ruhigeGruende.contains(grund) {
++            teile.append("Dyn. ISF aus (\(grund))")
++        }
++        if resistenz {
++            teile.append("Resistenz-Modus aktiv")
++        } else if let wert = wert, wert >= 200, let grund = resistenzModusGrund {
++            teile.append("Resistenz-Modus aus (\(grund))")
++        }
++        let zustand = teile.isEmpty ? "normal" : teile.joined(separator: " · ")
++
++        let alterZustand = defaults.string(forKey: StatusAnzeige.zustandKey)
++        guard zustand != alterZustand else {
++            return
++        }
++        defaults.set(zustand, forKey: StatusAnzeige.zustandKey)
++
++        var werte: [String] = []
++        if let wert = wert {
++            werte.append(String(format: "Wert %.0f", wert))
++        }
++        if let iob = insulinOnBoard?.value {
++            werte.append(String(format: "IOB %.1f IE", iob))
++        }
++        if let cob = carbsOnBoard?.value {
++            werte.append(String(format: "COB %.0f g", cob))
++        }
++        werte.append("ISF-Faktor \(StatusAnzeige.faktorText(faktor))")
++        let text = "Loop-Status: \(zustand) – \(werte.joined(separator: ", "))"
++        logger.default("Status-Anzeige: %{public}@", text)
++
++        // Beim ersten Start ohne gespeicherten Zustand keine Notiz für den Normalzustand
++        if alterZustand == nil && zustand == "normal" {
++            return
++        }
++        var notizen = (defaults.array(forKey: StatusAnzeige.notizenKey) as? [[String: Any]]) ?? []
++        notizen.append(["text": text, "datum": now()])
++        defaults.set(Array(notizen.suffix(StatusAnzeige.maxNotizen)), forKey: StatusAnzeige.notizenKey)
++    }
++}
++
++
+ // MARK: - Custom (Rude55): Mahlzeit nach Tief
+ //
+ // Normalerweise gibt Loop erst dann zusätzliches Insulin (Auto-Bolus oder höhere Temp-Basalrate), wenn der niedrigste
+@@ -1614,7 +1733,8 @@ extension LoopDataManager {
+ 
+         // Custom (Rude55): Faktor für den dynamischen ISF in diesem Zyklus festlegen
+         // (Resistenz-Modus: mindestens 130 %, nicht zusätzlich zum dynamischen ISF)
+-        let neuerISFFaktor = resistenzModusFaktor(dynamisch: berechneDynamischenISFFaktor(historicalGlucose: historicalGlucose ?? []))
++        let dynamischerTeil = berechneDynamischenISFFaktor(historicalGlucose: historicalGlucose ?? [])
++        let neuerISFFaktor = resistenzModusFaktor(dynamisch: dynamischerTeil)
+         if neuerISFFaktor != dynamischerISFFaktor {
+             logger.default("Dynamischer ISF: Faktor %.2f (vorher %.2f)", neuerISFFaktor, dynamischerISFFaktor)
+             dynamischerISFFaktor = neuerISFFaktor
+@@ -1622,6 +1742,11 @@ extension LoopDataManager {
+             predictedGlucose = nil
+         }
+ 
++        // Custom (Rude55): Status-Anzeige (Hauptbildschirm und Notiz für Nightscout/LoopFollow)
++        if reason == .loop {
++            aktualisiereStatusAnzeige(faktor: neuerISFFaktor, dynamisch: dynamischerTeil, historicalGlucose: historicalGlucose ?? [])
++        }
++
+         // Custom (Rude55): Verlauf für "Mahlzeit nach Tief" merken
+         mahlzeitNachTiefVerlauf = historicalGlucose ?? []
+ 
+diff --git a/Loop/Loop/View Controllers/StatusTableViewController.swift b/Loop/Loop/View Controllers/StatusTableViewController.swift
+index ea75178..270a8a1 100644
+--- a/Loop/Loop/View Controllers/StatusTableViewController.swift	
++++ b/Loop/Loop/View Controllers/StatusTableViewController.swift	
+@@ -1256,10 +1256,13 @@ final class StatusTableViewController: LoopChartsTableViewController {
+         case .charts:
+             switch ChartRow(rawValue: indexPath.row)! {
+             case .glucose:
++                // Custom (Rude55): Status dynamischer ISF / Resistenz-Modus hinter "Eventually ..." (siehe StatusAnzeige)
++                let statusText = StatusAnzeige.aktuellerKurztext
+                 if let eventualGlucose = eventualGlucoseDescription {
+-                    cell.setSubtitleLabel(label: String(format: NSLocalizedString("Eventually %@", comment: "The subtitle format describing eventual glucose. (1: localized glucose value description)"), eventualGlucose))
++                    let eventuallyText = String(format: NSLocalizedString("Eventually %@", comment: "The subtitle format describing eventual glucose. (1: localized glucose value description)"), eventualGlucose)
++                    cell.setSubtitleLabel(label: statusText.map { "\(eventuallyText) · \($0)" } ?? eventuallyText)
+                 } else {
+-                    cell.setSubtitleLabel(label: nil)
++                    cell.setSubtitleLabel(label: statusText)
+                 }
+                 cell.doesNavigate = automaticDosingStatus.automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled
+             case .iob:
+diff --git a/NightscoutService/NightscoutServiceKit/NightscoutService.swift b/NightscoutService/NightscoutServiceKit/NightscoutService.swift
+index 4626630..e2f95d7 100644
+--- a/NightscoutService/NightscoutServiceKit/NightscoutService.swift
++++ b/NightscoutService/NightscoutServiceKit/NightscoutService.swift
+@@ -279,6 +279,9 @@ extension NightscoutService: RemoteDataService {
+             return
+         }
+ 
++        // Custom (Rude55): vorgemerkte Status-Notizen aus Loop mit hochladen
++        ladeStatusNotizenHoch(uploader: uploader)
++
+         var uploadPairs: [(StoredDosingDecision, StoredDosingDecision?)] = []
+ 
+         for decision in stored {
+@@ -312,6 +315,46 @@ extension NightscoutService: RemoteDataService {
+         }
+     }
+ 
++    // Custom (Rude55): Status-Notizen (dynamischer ISF / Resistenz-Modus). Loop merkt sie in den UserDefaults vor
++    // (Schlüssel wie StatusAnzeige.notizenKey in LoopDataManager.swift), hier werden sie als Nightscout-Notiz hochgeladen
++    // und sind dann in LoopFollow und Nightscout im Verlauf zu sehen.
++    private static let statusNotizenKey = "Rude55.StatusAnzeige.Notizen"
++
++    private func ladeStatusNotizenHoch(uploader: NightscoutClient) {
++        let defaults = UserDefaults.standard
++        guard let eintraege = defaults.array(forKey: NightscoutService.statusNotizenKey) as? [[String: Any]], !eintraege.isEmpty else {
++            return
++        }
++        defaults.removeObject(forKey: NightscoutService.statusNotizenKey)
++
++        let treatments: [NightscoutTreatment] = eintraege.compactMap { (eintrag: [String: Any]) -> NightscoutTreatment? in
++            guard let text = eintrag["text"] as? String, let datum = eintrag["datum"] as? Date else {
++                return nil
++            }
++            return NightscoutTreatment(
++                timestamp: datum,
++                enteredBy: "Loop Status",
++                notes: text,
++                eventType: .note
++            )
++        }
++        guard !treatments.isEmpty else {
++            return
++        }
++
++        uploader.upload(treatments) { result in
++            switch result {
++            case .success:
++                break
++            case .failure(let error):
++                self.log.error("Status-Notizen nicht hochgeladen: %{public}@", String(describing: error))
++                // wieder vormerken, damit sie beim nächsten Upload mitgehen (höchstens 20)
++                let neu = (defaults.array(forKey: NightscoutService.statusNotizenKey) as? [[String: Any]]) ?? []
++                defaults.set(Array((eintraege + neu).suffix(20)), forKey: NightscoutService.statusNotizenKey)
++            }
++        }
++    }
++
+     public var glucoseDataLimit: Int? { return 1000 }
+ 
+     public func uploadGlucoseData(_ stored: [StoredGlucoseSample], completion: @escaping (Result<Bool, Error>) -> Void) {
+-- 
+2.43.0
+
