@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Fri, 11 Dec 2026 08:03:31 +0100
+Subject: [PATCH] Diagramm-Zeitfenster im Hochformat wie LoopFollow: ca. 6 h
+ zurueck, 1,5-2,5 h nach vorne; Querformat unveraendert
+
+---
+ .../StatusTableViewController.swift           | 36 +++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+diff --git a/Loop/Loop/View Controllers/StatusTableViewController.swift b/Loop/Loop/View Controllers/StatusTableViewController.swift
+index c59acb5..ea75178 100644
+--- a/Loop/Loop/View Controllers/StatusTableViewController.swift	
++++ b/Loop/Loop/View Controllers/StatusTableViewController.swift	
+@@ -423,6 +423,13 @@ final class StatusTableViewController: LoopChartsTableViewController {
+         // How far back should we show data? Use the screen size as a guide.
+         let availableWidth = (refreshContext.newSize ?? tableView.bounds.size).width - charts.fixedHorizontalMargin
+ 
++        // Angepasst (Rude55): Im Hochformat eigenes Zeitfenster (siehe unten), Querformat wie Loop-Standard.
++        let chartViewSize = refreshContext.newSize ?? tableView.bounds.size
++        if chartViewSize.width < chartViewSize.height {
++            updatePortraitChartDateRange(availableWidth: availableWidth)
++            return
++        }
++
+         let totalHours = floor(Double(availableWidth / LoopConstants.minimumChartWidthPerHour))
+         let futureHours = ceil(deviceManager.doseStore.longestEffectDuration.hours)
+         let historyHours = max(LoopConstants.statusChartMinimumHistoryDisplay.hours, totalHours - futureHours)
+@@ -437,6 +444,35 @@ final class StatusTableViewController: LoopChartsTableViewController {
+         charts.updateEndDate(charts.maxEndDate)
+     }
+ 
++    // Angepasst (Rude55): Hochformat-Zeitfenster wie bei LoopFollow - mehr Vergangenheit, weniger Zukunft.
++    // Betrifft nur die Diagramme auf dem Hauptbildschirm. Der Algorithmus rechnet unveraendert
++    // mit der vollen Vorhersage, "Eventually ..." oben rechts bleibt wie bisher.
++    private func updatePortraitChartDateRange(availableWidth: CGFloat) {
++        // Werte hier anpassen:
++        let chartFutureHours: Double = 1.5       // mindestens so weit nach vorne (Ende wird auf die volle Stunde aufgerundet)
++        let chartMinimumHistoryHours: Double = 1 // mindestens so weit zurueck (nur bei sehr schmalem Fenster relevant)
++        let chartWidthPerHour: CGFloat = 42      // Platz pro Stunde, Loop-Standard 50; kleiner = mehr Stunden
++
++        let now = Date()
++        let totalHours = max(1, floor(Double(availableWidth / chartWidthPerHour)))
++
++        let futureEnd = now.addingTimeInterval(TimeInterval(hours: chartFutureHours))
++        let chartEndDate = Calendar.current.nextDate(after: futureEnd, matching: DateComponents(minute: 0), matchingPolicy: .strict, direction: .forward) ?? futureEnd
++
++        var chartStartDate = chartEndDate.addingTimeInterval(-TimeInterval(hours: totalHours))
++        let latestStartDate = now.addingTimeInterval(-TimeInterval(hours: chartMinimumHistoryHours))
++        if chartStartDate > latestStartDate {
++            chartStartDate = Calendar.current.nextDate(after: latestStartDate, matching: DateComponents(minute: 0), matchingPolicy: .strict, direction: .backward) ?? latestStartDate
++        }
++
++        if charts.startDate != chartStartDate {
++            refreshContext.formUnion(RefreshContext.all)
++        }
++        charts.startDate = chartStartDate
++        charts.maxEndDate = chartEndDate
++        charts.updateEndDate(charts.maxEndDate)
++    }
++
+     override func reloadData(animated: Bool = false) {
+         dispatchPrecondition(condition: .onQueue(.main))
+ 
+-- 
+2.43.0
+
