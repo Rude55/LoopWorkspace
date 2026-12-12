@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 12 Dec 2026 10:58:37 +0100
+Subject: [PATCH] Basaltest: Override "Basaltest" schaltet die automatische
+ Dosierung ab
+
+Laeuft ein Override, dessen Name mit "Basaltest" beginnt (Gross-/Kleinschreibung,
+Leerzeichen, Bindestriche und Zahlen egal), gibt Loop keine Auto-Boli und keine
+Temp-Basal. Eine laufende Temp-Basal wird beendet, der Pod faehrt nur das
+Profil-Basal. Start per LoopFollow (Override) oder in Loop.
+Abbruch (Override wird beendet, Loop regelt sofort normal): Wert <= 80 oder
+>= 250 mg/dL, neue KH eingetragen, spaetestens nach 6 h.
+Start und Ende als Nightscout-Notiz (LoopFollow), im Hauptbildschirm
+"Basaltest bis ..." hinter Eventually.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Loop/Loop/Managers/LoopDataManager.swift | 181 ++++++++++++++++++++++-
+ 1 file changed, 180 insertions(+), 1 deletion(-)
+
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index e8def9b..38ae721 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -70,6 +70,9 @@ final class LoopDataManager {
+     // Custom (Rude55): Glukoseverlauf der letzten 2 h für "Mahlzeit nach Tief" (wird in update() gesetzt)
+     private var mahlzeitNachTiefVerlauf: [HistoricalGlucoseValue] = []
+ 
++    // Custom (Rude55): Basaltest. Override, für den der Abbruch schon ausgelöst wurde (greift dann nicht mehr)
++    private var basaltestAbgebrochenID: UUID? = nil
++
+     // References to registered notification center observers
+     private var notificationObservers: [Any] = []
+     
+@@ -1032,6 +1035,176 @@ extension LoopDataManager {
+ }
+ 
+ 
++// MARK: - Custom (Rude55): Basaltest
++//
++// Läuft ein Override, dessen Name mit "Basaltest" beginnt (Groß-/Kleinschreibung, Leerzeichen, Bindestriche und
++// Zahlen egal, z. B. "Basaltest", "Basal-Test", "basaltest 4h"), dosiert Loop nicht automatisch: keine Auto-Boli und
++// keine Temp-Basal. Eine laufende Temp-Basal wird beendet, danach fährt der Pod nur das Profil-Basal. Starten per
++// LoopFollow (Override) oder in Loop. So lässt sich z. B. nachts prüfen, ob das Profil-Basal den Wert allein hält.
++// Manuelle Boli und Mahlzeiten-Boli funktionieren weiter normal.
++// Der Test endet von selbst, der Override wird dann beendet und Loop regelt sofort wieder normal:
++// - Wert 80 mg/dL oder tiefer bzw. 250 mg/dL oder höher
++// - neue KH eingetragen (Essenszeit nach dem Teststart)
++// - spätestens nach 6 h, auch wenn der Override länger eingestellt ist
++// Endet der Override vorher (Dauer abgelaufen oder von Hand beendet), regelt Loop ab dem nächsten Zyklus normal.
++// Start und Ende stehen als Notiz in Nightscout/LoopFollow, im Hauptbildschirm steht "Basaltest bis ...".
++extension LoopDataManager {
++
++    fileprivate enum Basaltest {
++        static let namensAnfang = "basaltest"
++        static let untereGrenze: Double = 80                    // mg/dL, Abbruch bei Wert <= 80
++        static let obereGrenze: Double = 250                    // mg/dL, Abbruch bei Wert >= 250
++        static let maxDauer = TimeInterval(hours: 6)            // Sicherheitsgrenze, falls der Override länger läuft
++        static let maxWertAlter = TimeInterval(minutes: 15)     // nur aktuelle Werte für den Abbruch nutzen
++        static let laufendKey = "Rude55.Basaltest.Laufend"      // syncIdentifier des laufenden Tests (für Notizen)
++        static let startKey = "Rude55.Basaltest.Start"          // Startzeit des laufenden Tests (für die Dauer)
++    }
++
++    /// true, wenn der Override-Name zu einem Basaltest gehört
++    fileprivate static func istBasaltestName(_ name: String) -> Bool {
++        return name.lowercased().filter { $0.isLetter }.hasPrefix(Basaltest.namensAnfang)
++    }
++
++    fileprivate static func basaltestUhrzeit(_ datum: Date) -> String {
++        let formatter = DateFormatter()
++        formatter.dateFormat = "HH:mm"
++        return formatter.string(from: datum)
++    }
++
++    /// Laufender Override mit Basaltest-Namen (ohne Prüfung von Abbruch und Höchstdauer)
++    fileprivate func basaltestOverride(at datum: Date) -> TemporaryScheduleOverride? {
++        guard let override = settings.scheduleOverride,
++              override.isActive(at: datum),
++              case .preset(let preset) = override.context,
++              LoopDataManager.istBasaltestName(preset.name)
++        else {
++            return nil
++        }
++        return override
++    }
++
++    /// Der laufende Basaltest, sonst nil (nicht nach einem Abbruch und nicht länger als 6 h)
++    fileprivate func aktiverBasaltest(at datum: Date) -> TemporaryScheduleOverride? {
++        guard let override = basaltestOverride(at: datum),
++              override.syncIdentifier != basaltestAbgebrochenID,
++              datum.timeIntervalSince(override.startDate) < Basaltest.maxDauer
++        else {
++            return nil
++        }
++        return override
++    }
++
++    /// Während eines Basaltests: statt der berechneten Empfehlung nur eine laufende Temp-Basal beenden, sonst nichts tun
++    fileprivate func basaltestEmpfehlung(statt empfehlung: AutomaticDoseRecommendation?, at datum: Date) -> AutomaticDoseRecommendation? {
++        guard aktiverBasaltest(at: datum) != nil else {
++            return empfehlung
++        }
++        if case .some(.tempBasal(let dose)) = basalDeliveryState, dose.endDate > datum {
++            logger.default("Basaltest: laufende Temp-Basal (%.2f IE/h) wird beendet, Profil-Basal läuft", dose.unitsPerHour)
++            return AutomaticDoseRecommendation(basalAdjustment: .cancel)
++        }
++        if let empfehlung = empfehlung {
++            logger.default("Basaltest: keine automatische Dosierung (verworfen: %{public}@)", String(describing: empfehlung))
++        }
++        return nil
++    }
++
++    /// In jedem Loop-Zyklus: Start und Ende erkennen, Abbruch prüfen, Anzeige im Hauptbildschirm und Notizen
++    fileprivate func pruefeBasaltest() {
++        let jetzt = now()
++        let defaults = UserDefaults.standard
++        let laufendID = defaults.string(forKey: Basaltest.laufendKey)
++
++        guard let override = basaltestOverride(at: jetzt), override.syncIdentifier != basaltestAbgebrochenID else {
++            if laufendID != nil {
++                // Override abgelaufen oder von Hand beendet
++                schreibeBasaltestNotiz("Basaltest beendet (Override-Ende)", start: defaults.object(forKey: Basaltest.startKey) as? Date)
++                defaults.removeObject(forKey: Basaltest.laufendKey)
++                defaults.removeObject(forKey: Basaltest.startKey)
++                predictedGlucose = nil
++            }
++            return
++        }
++
++        let ende = min(override.scheduledEndDate, override.startDate.addingTimeInterval(Basaltest.maxDauer))
++
++        if laufendID != override.syncIdentifier.uuidString {
++            defaults.set(override.syncIdentifier.uuidString, forKey: Basaltest.laufendKey)
++            defaults.set(override.startDate, forKey: Basaltest.startKey)
++            schreibeBasaltestNotiz("Basaltest gestartet, bis \(LoopDataManager.basaltestUhrzeit(ende))", start: nil)
++            // Empfehlung neu rechnen, damit eine laufende Temp-Basal sofort beendet wird
++            predictedGlucose = nil
++        }
++
++        // Abbruchgründe
++        var grund: String? = nil
++        if let glucose = glucoseStore.latestGlucose, jetzt.timeIntervalSince(glucose.startDate) <= Basaltest.maxWertAlter {
++            let wert = glucose.quantity.doubleValue(for: .milligramsPerDeciliter)
++            if wert <= Basaltest.untereGrenze {
++                grund = String(format: "Wert %.0f (Grenze %.0f)", wert, Basaltest.untereGrenze)
++            } else if wert >= Basaltest.obereGrenze {
++                grund = String(format: "Wert %.0f (Grenze %.0f)", wert, Basaltest.obereGrenze)
++            }
++        }
++        if grund == nil, let eintrag = (recentCarbEntries ?? []).first(where: { $0.startDate >= override.startDate }) {
++            grund = String(format: "KH eingetragen (%.0f g)", eintrag.quantity.doubleValue(for: .gram()))
++        }
++        if grund == nil, jetzt.timeIntervalSince(override.startDate) >= Basaltest.maxDauer {
++            grund = "6 h erreicht"
++        }
++
++        guard let abbruchGrund = grund else {
++            // Test läuft: Anzeige im Hauptbildschirm (ersetzt die Status-Anzeige)
++            defaults.set("Basaltest bis \(LoopDataManager.basaltestUhrzeit(ende))", forKey: StatusAnzeige.kurztextKey)
++            defaults.set(jetzt, forKey: StatusAnzeige.datumKey)
++            return
++        }
++
++        basaltestAbgebrochenID = override.syncIdentifier
++        schreibeBasaltestNotiz("Basaltest abgebrochen: \(abbruchGrund)", start: override.startDate)
++        defaults.removeObject(forKey: Basaltest.laufendKey)
++        defaults.removeObject(forKey: Basaltest.startKey)
++        defaults.set("Basaltest abgebrochen: \(abbruchGrund)", forKey: StatusAnzeige.kurztextKey)
++        defaults.set(jetzt, forKey: StatusAnzeige.datumKey)
++        // Empfehlung in diesem Zyklus normal rechnen
++        predictedGlucose = nil
++
++        // Override beenden, damit Loop wieder ganz normal regelt (auch in LoopFollow sichtbar)
++        let syncID = override.syncIdentifier
++        mutateSettings { settings in
++            if settings.scheduleOverride?.syncIdentifier == syncID {
++                settings.clearOverride()
++            }
++        }
++    }
++
++    /// Notiz für Nightscout/LoopFollow vormerken (lädt der NightscoutService hoch, siehe Status-Anzeige)
++    fileprivate func schreibeBasaltestNotiz(_ titel: String, start: Date?) {
++        let jetzt = now()
++        var werte: [String] = []
++        if let glucose = glucoseStore.latestGlucose {
++            werte.append(String(format: "Wert %.0f", glucose.quantity.doubleValue(for: .milligramsPerDeciliter)))
++        }
++        if let iob = insulinOnBoard?.value {
++            werte.append(String(format: "IOB %.1f IE", iob))
++        }
++        if let rate = settings.basalRateSchedule?.value(at: jetzt) {
++            werte.append(String(format: "Profil-Basal %.2f IE/h", rate))
++        }
++        if let start = start {
++            werte.append(String(format: "Dauer %.0f min", jetzt.timeIntervalSince(start) / 60))
++        }
++        let text = werte.isEmpty ? titel : "\(titel) – \(werte.joined(separator: ", "))"
++        logger.default("%{public}@", text)
++
++        let defaults = UserDefaults.standard
++        var notizen = (defaults.array(forKey: StatusAnzeige.notizenKey) as? [[String: Any]]) ?? []
++        notizen.append(["text": text, "datum": jetzt])
++        defaults.set(Array(notizen.suffix(StatusAnzeige.maxNotizen)), forKey: StatusAnzeige.notizenKey)
++    }
++}
++
++
+ // MARK: - Custom (Rude55): Mahlzeit nach Tief
+ //
+ // Normalerweise gibt Loop erst dann zusätzliches Insulin (Auto-Bolus oder höhere Temp-Basalrate), wenn der niedrigste
+@@ -1747,6 +1920,11 @@ extension LoopDataManager {
+             aktualisiereStatusAnzeige(faktor: neuerISFFaktor, dynamisch: dynamischerTeil, historicalGlucose: historicalGlucose ?? [])
+         }
+ 
++        // Custom (Rude55): Basaltest: Start, Abbruch und Ende prüfen (Anzeige und Notiz für Nightscout/LoopFollow)
++        if reason == .loop {
++            pruefeBasaltest()
++        }
++
+         // Custom (Rude55): Verlauf für "Mahlzeit nach Tief" merken
+         mahlzeitNachTiefVerlauf = historicalGlucose ?? []
+ 
+@@ -2526,7 +2704,8 @@ extension LoopDataManager {
+                 dosingRecommendation = AutomaticDoseRecommendation(basalAdjustment: temp)
+             }
+ 
+-            if let dosingRecommendation = dosingRecommendation {
++            // Custom (Rude55): Basaltest -> keine automatische Dosierung, nur eine laufende Temp-Basal beenden
++            if let dosingRecommendation = basaltestEmpfehlung(statt: dosingRecommendation, at: startDate) {
+                 self.logger.default("Recommending dose: %{public}@ at %{public}@", String(describing: dosingRecommendation), String(describing: startDate))
+                 recommendedAutomaticDose = (recommendation: dosingRecommendation, date: startDate)
+             } else {
+-- 
+2.43.0
+
