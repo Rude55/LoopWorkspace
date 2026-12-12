@@ -1,0 +1,35 @@
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index 38ae721..92de22d 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -638,6 +638,7 @@ extension LoopDataManager {
+         static let iobVollBis = 15.0                        // bis 15 IE aktivem Insulin volle Stärke (08.12.2026: vorher 12) ...
+         static let maxIOB = 20.0                            // ... dann stufenlos weniger, ab 20 IE aus (08.12.2026: vorher 15)
+         static let mahlzeitPause = TimeInterval(minutes: 30) // KH-Eintrag in den letzten 30 min -> aus (Mahlzeitenbolus zuerst)
++        static let nachOverridePause = TimeInterval(hours: 3) // bis 3 h nach Ende eines Overrides unter 100 % -> aus (12.12.2026)
+     }
+ 
+     /// 1.0 = normaler ISF, 0.75 = ISF um 25 % stärker
+@@ -695,6 +696,22 @@ extension LoopDataManager {
+             return 1.0
+         }
+ 
++        // Custom (Rude55) 12.12.2026: auch nicht bis 3 h nach dem Ende eines solchen Overrides
++        // (nach Sport ist Lenny oft noch empfindlicher, ein Anstieg danach soll nicht verstärkt korrigiert werden).
++        // Gilt für jedes Override unter 100 %, egal wie es heißt, und für vorzeitig beendete Overrides.
++        // Der Override-Verlauf wird von Loop gespeichert und gilt auch nach einem App-Neustart.
++        let nachOverrideGrenze = jetzt.addingTimeInterval(-DynamischerISF.nachOverridePause)
++        let kuerzlichReduziert = overrideHistory.getEvents(relativeTo: jetzt).contains { vergangenes in
++            vergangenes.actualEnd != .deleted
++                && (vergangenes.settings.insulinNeedsScaleFactor ?? 1.0) < 1.0
++                && vergangenes.startDate <= jetzt
++                && vergangenes.actualEndDate >= nachOverrideGrenze
++        }
++        guard !kuerzlichReduziert else {
++            dynamischerISFGrund = "< 3 h nach Override"
++            return 1.0
++        }
++
+         // Deckel für aktives Insulin: bis 15 IE volle Stärke, bis 20 IE stufenlos weniger, ab 20 IE aus
+         guard let iob = insulinOnBoard?.value, iob < DynamischerISF.maxIOB else {
+             dynamischerISFGrund = insulinOnBoard == nil ? "IOB fehlt" : "IOB ab 20"
