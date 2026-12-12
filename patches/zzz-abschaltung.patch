@@ -1,0 +1,77 @@
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index 38ae721..ee81ecc 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -613,6 +613,19 @@ extension LoopDataManager {
+ }
+ 
+ 
++// MARK: - Custom (Rude55): Abschaltung 12.12.2026
++//
++// Nach einem schweren Tief am 12.12.2026 (Anstieg direkt nach Sport, dynamischer ISF griff sofort, Auto-Boli
++// gestapelt) sind diese drei Funktionen abgeschaltet. Loop rechnet wieder mit dem normalen ISF aus den
++// Therapieeinstellungen und der normalen Korrektur-Schwelle.
++// Wiedereinschalten: den Patch zzz-abschaltung.patch im Ordner patches von LoopWorkspace löschen und neu bauen.
++fileprivate enum Abgeschaltet {
++    static let dynamischerISF = true
++    static let resistenzModus = true
++    static let mahlzeitNachTief = true
++}
++
++
+ // MARK: - Custom (Rude55): Dynamischer ISF bei Dauerhoch
+ //
+ // Steht der Wert tagsüber hoch und fällt nicht, rechnet Loop damit, dass Insulin schwächer wirkt als im Profil:
+@@ -642,6 +655,12 @@ extension LoopDataManager {
+ 
+     /// 1.0 = normaler ISF, 0.75 = ISF um 25 % stärker
+     fileprivate func berechneDynamischenISFFaktor(historicalGlucose: [HistoricalGlucoseValue]) -> Double {
++        // Custom (Rude55): Abschaltung 12.12.2026 -> immer normaler ISF
++        if Abgeschaltet.dynamischerISF {
++            dynamischerISFGrund = "abgeschaltet"
++            return 1.0
++        }
++
+         let unit = HKUnit.milligramsPerDeciliter
+         let jetzt = now()
+ 
+@@ -820,6 +839,10 @@ extension LoopDataManager {
+ 
+     /// Faktor für diesen Zyklus: im Resistenz-Modus mindestens 130 % (0,77), sonst der dynamische ISF
+     fileprivate func resistenzModusFaktor(dynamisch: Double) -> Double {
++        // Custom (Rude55): Abschaltung 12.12.2026 -> kein Resistenz-Faktor, auch wenn noch ein Start gespeichert ist
++        if Abgeschaltet.resistenzModus {
++            return dynamisch
++        }
+         guard resistenzModusAktiv(at: now()) else {
+             return dynamisch
+         }
+@@ -834,6 +857,16 @@ extension LoopDataManager {
+ 
+     /// Prüft im Loop-Zyklus Ende und Start des Resistenz-Modus
+     fileprivate func pruefeResistenzModus(historicalGlucose: [HistoricalGlucoseValue]) {
++        // Custom (Rude55): Abschaltung 12.12.2026 -> laufenden Modus beenden, keinen neuen starten
++        if Abgeschaltet.resistenzModus {
++            if resistenzModusStart != nil {
++                resistenzModusStart = nil
++                logger.default("Resistenz-Modus: Ende (abgeschaltet)")
++            }
++            resistenzModusGrund = "abgeschaltet"
++            return
++        }
++
+         let unit = HKUnit.milligramsPerDeciliter
+         let jetzt = now()
+ 
+@@ -1227,6 +1260,11 @@ extension LoopDataManager {
+ 
+     /// Schwelle für zusätzliches Insulin, wenn "Mahlzeit nach Tief" vorliegt, sonst nil (normales Verhalten)
+     fileprivate func mahlzeitNachTiefSchwelle() -> HKQuantity? {
++        // Custom (Rude55): Abschaltung 12.12.2026 -> immer normales Verhalten
++        if Abgeschaltet.mahlzeitNachTief {
++            return nil
++        }
++
+         let unit = HKUnit.milligramsPerDeciliter
+         let jetzt = now()
+ 
