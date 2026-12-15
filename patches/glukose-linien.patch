@@ -1,0 +1,50 @@
+diff --git a/LoopKit/LoopKitUI/Charts/PredictedGlucoseChart.swift b/LoopKit/LoopKitUI/Charts/PredictedGlucoseChart.swift
+index bd786fe..e1af866 100644
+--- a/LoopKit/LoopKitUI/Charts/PredictedGlucoseChart.swift
++++ b/LoopKit/LoopKitUI/Charts/PredictedGlucoseChart.swift
+@@ -167,6 +167,37 @@ extension PredictedGlucoseChart {
+             fills: fills
+         )
+ 
++        // Angepasst (Rude55): feste Markierungslinien im Glukose-Diagramm (gelb 80/180, rot 70/200 mg/dL).
++        // Gilt fuer alle Darstellungen dieses Diagramms (Hoch- und Querformat, Bolus-/Vorhersage-Ansicht).
++        // Eine Linie wird nur gezeichnet, wenn sie innerhalb der aktuellen y-Achse liegt (Achsenbereich bleibt unveraendert).
++        var thresholdLinesLayer: ChartLayer?
++        if let firstX = xAxisValues.first, let lastX = xAxisValues.last,
++           let axisMin = yAxisValues.map({ $0.scalar }).min(), let axisMax = yAxisValues.map({ $0.scalar }).max()
++        {
++            let yellow = UIColor.systemYellow.withAlphaComponent(0.7)
++            let red = UIColor.systemRed.withAlphaComponent(0.7)
++            let thresholdsMGDL: [(value: Double, color: UIColor)] = [
++                (70, red), (80, yellow), (180, yellow), (200, red)
++            ]
++            let lineModels: [ChartLineModel<ChartPoint>] = thresholdsMGDL.compactMap { threshold in
++                let value = HKQuantity(unit: .milligramsPerDeciliter, doubleValue: threshold.value).doubleValue(for: glucoseUnit)
++                guard value >= axisMin, value <= axisMax else { return nil }
++                return ChartLineModel(
++                    chartPoints: [
++                        ChartPoint(x: firstX, y: ChartAxisValueDouble(value)),
++                        ChartPoint(x: lastX, y: ChartAxisValueDouble(value))
++                    ],
++                    lineColor: threshold.color,
++                    lineWidth: 1,
++                    animDuration: 0,
++                    animDelay: 0
++                )
++            }
++            if !lineModels.isEmpty {
++                thresholdLinesLayer = ChartPointsLineLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, lineModels: lineModels)
++            }
++        }
++
+         // Grid lines
+         let gridLayer = ChartGuideLinesForValuesLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, settings: guideLinesLayerSettings, axisValuesX: Array(xAxisValues.dropFirst().dropLast()), axisValuesY: yAxisValues)
+ 
+@@ -211,6 +242,7 @@ extension PredictedGlucoseChart {
+             targetsLayer,
+             xAxisLayer,
+             yAxisLayer,
++            thresholdLinesLayer,
+             glucoseChartCache?.highlightLayer,
+             prediction,
+             alternatePrediction,
