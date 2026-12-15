@@ -1,0 +1,32 @@
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index dfc53f4..91fbc2d 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -643,10 +643,18 @@ extension LoopDataManager {
+         static let maxIOB = 20.0                            // ... dann stufenlos weniger, ab 20 IE aus (08.12.2026: vorher 15)
+         static let mahlzeitPause = TimeInterval(minutes: 30) // KH-Eintrag in den letzten 30 min -> aus (Mahlzeitenbolus zuerst)
+         static let nachOverridePause = TimeInterval(hours: 3) // bis 3 h nach Ende eines Overrides unter 100 % -> aus (12.12.2026)
++        static let abgeschaltet = true                      // 15.12.2026: dynamischer ISF aus, Resistenz-Modus läuft weiter
+     }
+ 
+     /// 1.0 = normaler ISF, 0.75 = ISF um 25 % stärker
+     fileprivate func berechneDynamischenISFFaktor(historicalGlucose: [HistoricalGlucoseValue]) -> Double {
++        // Custom (Rude55) 15.12.2026: abgeschaltet -> hier immer normaler ISF. Der Resistenz-Modus ist nicht betroffen.
++        // Wiedereinschalten: zzzz-dyn-isf-aus.patch im Ordner patches von LoopWorkspace löschen und neu bauen.
++        if DynamischerISF.abgeschaltet {
++            dynamischerISFGrund = "abgeschaltet"
++            return 1.0
++        }
++
+         let unit = HKUnit.milligramsPerDeciliter
+         let jetzt = now()
+ 
+@@ -1011,7 +1019,7 @@ extension LoopDataManager {
+         defaults.set(now(), forKey: StatusAnzeige.datumKey)
+ 
+         // 2. Zustand für Notizen (nur Kategorien und Gründe, keine Messwerte)
+-        let ruhigeGruende: Set<String> = ["unter 180", "Nacht"]
++        let ruhigeGruende: Set<String> = ["unter 180", "Nacht", "abgeschaltet"]
+         var teile: [String] = []
+         if dynamisch < 1.0 {
+             teile.append("Dyn. ISF an")
