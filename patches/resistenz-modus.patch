@@ -17,7 +17,7 @@ Resistenz-Modus und dynamischem ISF, nicht beide multipliziert.
 Start (07-22 Uhr, kein Override aktiv):
 - Wert seit 60 min durchgehend ab 180 mg/dL
 - in 30 min um hoechstens 10 mg/dL gefallen
-- IOB minus Insulin fuer offene KH mindestens 5 IE, IOB unter 20 IE
+- IOB minus Insulin fuer offene KH mindestens 2 IE, IOB unter 20 IE
 - kein Wert <= 70 in den letzten 2 h
 - einmal pro Hoch-Phase: nach dem Ende erst wieder, wenn der Wert
   zwischendurch unter 180 war
@@ -53,7 +53,7 @@ index a2e9ae7..d047e72 100644
 +// Start (nur im Loop-Zyklus, 07-22 Uhr, kein Override aktiv):
 +// - Wert seit 60 min durchgehend ab 180 mg/dL
 +// - in den letzten 30 min um höchstens 10 mg/dL gefallen
-+// - IOB minus Insulin für die offenen KH (COB / KH-Faktor) mindestens 5 IE, IOB unter 20 IE
++// - IOB minus Insulin für die offenen KH (COB / KH-Faktor) mindestens 2 IE, IOB unter 20 IE
 +// - kein Wert <= 70 in den letzten 2 h
 +// - nach einem Ende erst wieder, wenn der Wert zwischendurch unter 180 war (einmal pro Hoch-Phase)
 +// Ende:
@@ -72,7 +72,7 @@ index a2e9ae7..d047e72 100644
 +        static let trendFenster = TimeInterval(minutes: 30)
 +        static let maxAbfallStart: Double = 10                  // Start nur, wenn in 30 min höchstens 10 mg/dL gefallen
 +        static let abfallEnde: Double = 20                      // Ende bei 20 mg/dL Abfall in 30 min
-+        static let minNettoIOB = 5.0                            // IOB minus Insulin für die offenen KH
++        static let minNettoIOB = 2.0                            // IOB minus Insulin für die offenen KH
 +        static let maxIOB = 20.0                                // Deckel: kein Start und Ende ab 20 IE
 +        static let tiefGrenze: Double = 70                      // Wert <= 70 in den letzten 2 h -> kein Start / Ende
 +        static let mahlzeitKH: Double = 35                      // Mahlzeit ab 35 g beendet den Modus

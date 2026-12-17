@@ -150,7 +150,7 @@ index e41841d..e8def9b 100644
          // Loop hat deutlich mehr Insulin an Bord, als die offenen KH brauchen, und trotzdem fällt der Wert nicht
          let nettoIOB = aktuellerIOB - cob / khFaktor
          guard nettoIOB >= ResistenzModus.minNettoIOB else {
-+            resistenzModusGrund = "Netto-IOB unter 5"
++            resistenzModusGrund = "Netto-IOB unter 2"
              return
          }
  
