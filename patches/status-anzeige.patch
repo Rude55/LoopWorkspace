@@ -128,7 +128,7 @@ index e41841d..e8def9b 100644
 +        guard !overrideAktiv else { resistenzModusGrund = "Override"; return }
 +        guard !tiefInZweiStunden else { resistenzModusGrund = "Tief < 2 h"; return }
 +        guard let aktuellerWert = wert else { resistenzModusGrund = "kein Wert"; return }
-+        guard aktuellerWert >= ResistenzModus.startSchwelle else { resistenzModusGrund = "unter 200"; return }
++        guard aktuellerWert >= ResistenzModus.startSchwelle else { resistenzModusGrund = "unter 180"; return }
 +        guard let aenderung = aenderung30 else { resistenzModusGrund = "kein Trend"; return }
 +        guard aenderung >= -ResistenzModus.maxAbfallStart else { resistenzModusGrund = "fällt"; return }
 +        guard let aktuellerIOB = iob else { resistenzModusGrund = "IOB fehlt"; return }
@@ -137,13 +137,13 @@ index e41841d..e8def9b 100644
 +        guard let khFaktor = settings.carbRatioSchedule?.value(at: jetzt), khFaktor > 0 else { resistenzModusGrund = "KH-Faktor fehlt"; return }
 +        guard let letzter = historicalGlucose.last else { resistenzModusGrund = "kein Wert"; return }
  
-         // Wert seit 60 min durchgehend ab 200 (mindestens 50 min abgedeckt, höchstens kleine Lücken)
+         // Wert seit 60 min durchgehend ab 180 (mindestens 50 min abgedeckt, höchstens kleine Lücken)
          let fensterStart = letzter.startDate.addingTimeInterval(-ResistenzModus.startDauer)
 @@ -898,21 +917,121 @@ extension LoopDataManager {
                fenster.count >= 9,
                fenster.allSatisfy({ $0.quantity.doubleValue(for: unit) >= ResistenzModus.startSchwelle })
          else {
-+            resistenzModusGrund = "noch keine 60 min ab 200"
++            resistenzModusGrund = "noch keine 60 min ab 180"
              return
          }
  
@@ -222,7 +222,7 @@ index e41841d..e8def9b 100644
 +        }
 +        if resistenz {
 +            teile.append("Resistenz-Modus aktiv")
-+        } else if let wert = wert, wert >= 200, let grund = resistenzModusGrund {
++        } else if let wert = wert, wert >= 180, let grund = resistenzModusGrund {
 +            teile.append("Resistenz-Modus aus (\(grund))")
 +        }
 +        let zustand = teile.isEmpty ? "normal" : teile.joined(separator: " · ")
