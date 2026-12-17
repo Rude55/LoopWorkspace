@@ -15,7 +15,7 @@ aktive Insulin. KH-Faktor bleibt gleich. Es gilt der staerkere Faktor von
 Resistenz-Modus und dynamischem ISF, nicht beide multipliziert.
 
 Start (07-22 Uhr, kein Override aktiv):
-- Wert seit 60 min durchgehend ab 180 mg/dL
+- Wert seit 45 min durchgehend ab 180 mg/dL
 - in 30 min um hoechstens 10 mg/dL gefallen
 - IOB minus Insulin fuer offene KH mindestens 2 IE, IOB unter 20 IE
 - kein Wert <= 70 in den letzten 2 h
@@ -51,7 +51,7 @@ index a2e9ae7..d047e72 100644
 +// dynamischen ISF). Beide werden nicht multipliziert: Es gilt der stärkere der beiden Faktoren.
 +//
 +// Start (nur im Loop-Zyklus, 07-22 Uhr, kein Override aktiv):
-+// - Wert seit 60 min durchgehend ab 180 mg/dL
++// - Wert seit 45 min durchgehend ab 180 mg/dL
 +// - in den letzten 30 min um höchstens 10 mg/dL gefallen
 +// - IOB minus Insulin für die offenen KH (COB / KH-Faktor) mindestens 2 IE, IOB unter 20 IE
 +// - kein Wert <= 70 in den letzten 2 h
@@ -64,8 +64,8 @@ index a2e9ae7..d047e72 100644
 +    fileprivate enum ResistenzModus {
 +        static let startStunde = 7                              // Start nur ab 07:00 ...
 +        static let endStunde = 22                               // ... bis 22:00, um 22:00 endet ein laufender Modus
-+        static let startSchwelle: Double = 180                  // Wert seit 60 min durchgehend ab 180 mg/dL
-+        static let startDauer = TimeInterval(minutes: 60)
++        static let startSchwelle: Double = 180                  // Wert seit 45 min durchgehend ab 180 mg/dL
++        static let startDauer = TimeInterval(minutes: 45)
 +        static let endeUnter: Double = 180                      // Ende ab 179 mg/dL
 +        static let maxDauer = TimeInterval(hours: 3)            // höchstens 3 h
 +        static let faktor = 1.0 / 1.3                           // 130 % Insulinbedarf -> ISF x 0,77 (24 -> 18,5)
@@ -192,12 +192,12 @@ index a2e9ae7..d047e72 100644
 +            return
 +        }
 +
-+        // Wert seit 60 min durchgehend ab 180 (mindestens 50 min abgedeckt, höchstens kleine Lücken)
++        // Wert seit 45 min durchgehend ab 180 (mindestens 35 min abgedeckt, höchstens kleine Lücken)
 +        let fensterStart = letzter.startDate.addingTimeInterval(-ResistenzModus.startDauer)
 +        let fenster = historicalGlucose.filter { $0.startDate >= fensterStart }
 +        guard let erster = fenster.first,
 +              erster.startDate <= fensterStart.addingTimeInterval(TimeInterval(minutes: 10)),
-+              fenster.count >= 9,
++              fenster.count >= 8,
 +              fenster.allSatisfy({ $0.quantity.doubleValue(for: unit) >= ResistenzModus.startSchwelle })
 +        else {
 +            return

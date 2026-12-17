@@ -137,13 +137,13 @@ index e41841d..e8def9b 100644
 +        guard let khFaktor = settings.carbRatioSchedule?.value(at: jetzt), khFaktor > 0 else { resistenzModusGrund = "KH-Faktor fehlt"; return }
 +        guard let letzter = historicalGlucose.last else { resistenzModusGrund = "kein Wert"; return }
  
-         // Wert seit 60 min durchgehend ab 180 (mindestens 50 min abgedeckt, höchstens kleine Lücken)
+         // Wert seit 45 min durchgehend ab 180 (mindestens 35 min abgedeckt, höchstens kleine Lücken)
          let fensterStart = letzter.startDate.addingTimeInterval(-ResistenzModus.startDauer)
 @@ -898,21 +917,121 @@ extension LoopDataManager {
-               fenster.count >= 9,
+               fenster.count >= 8,
                fenster.allSatisfy({ $0.quantity.doubleValue(for: unit) >= ResistenzModus.startSchwelle })
          else {
-+            resistenzModusGrund = "noch keine 60 min ab 180"
++            resistenzModusGrund = "noch keine 45 min ab 180"
              return
          }
  
