@@ -1,29 +1,133 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Fri, 18 Dec 2026 16:00:00 +0100
-Subject: [PATCH] Symbole der Absorptionszeiten: mittel Nudelsuppe, langsam
- Doener
+Date: Fri, 18 Dec 2026 16:15:00 +0100
+Subject: [PATCH] Absorptionszeit-Symbole: mehr Auswahl in zwei Zeilen
 
-Im Kohlenhydrate-Eintrag stehen die drei Schnellwahl-Symbole fuer die
-Absorptionszeit (schnell, mittel, langsam). Mittel (3,5 h) zeigt jetzt statt
-des Tacos eine Nudelsuppe, langsam (5,5 h) statt der Pizza einen Doener.
-Schnell bleibt die Lutscher-Variante. Die Zeiten selbst aendern sich nicht.
+Im Kohlenhydrate-Eintrag gibt es statt drei jetzt acht Schnellwahl-Symbole in
+zwei Zeilen. Jedes gehoert zu einer Absorptionszeit:
+- schnell (0,5 h): Lutscher, Getraenk
+- mittel (3,5 h): Nudelsuppe (Standard), Reis
+- langsam (5,5 h): Doener, Pizza, Burger
+- rechts unten: Teller fuer ein eigenes Symbol (wie bisher)
+
+Die Absorptionszeit wird jetzt nach Gruppe statt nach Position gewaehlt, weil
+es mehrere Symbole pro Gruppe gibt. Die Zeiten selbst aendern sich nicht.
 Bereits gespeicherte Eintraege behalten ihr altes Symbol.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
 diff --git a/LoopKit/LoopKitUI/CarbKit/FoodTypeRow.swift b/LoopKit/LoopKitUI/CarbKit/FoodTypeRow.swift
-index 034bf6c..86b7419 100644
+index 034bf6c..ebdddd9 100644
 --- a/LoopKit/LoopKitUI/CarbKit/FoodTypeRow.swift
 +++ b/LoopKit/LoopKitUI/CarbKit/FoodTypeRow.swift
-@@ -128,8 +128,8 @@ fileprivate enum FoodEmojiShortcut {
+@@ -24,7 +24,7 @@ public struct FoodTypeRow: View {
+     
+     private let emojiShortcuts = FoodEmojiShortcut.all
+     
+-    @State private var selectedEmojiIndex = 1
++    @State private var selectedEmojiIndex = 2 // Standard: mittel (erstes mittleres Symbol)
+     
+     /// Contains emoji shortcuts, an emoji keyboard, and modifies absorption time to match emoji
+     public init(foodType: Binding<String>, absorptionTime: Binding<TimeInterval>, selectedDefaultAbsorptionTimeEmoji: Binding<String>, usesCustomFoodType: Binding<Bool>, absorptionTimeWasEdited: Binding<Bool>, isFocused: Binding<Bool>, defaultAbsorptionTimes: CarbStore.DefaultAbsorptionTimes) {
+@@ -55,25 +55,17 @@ public struct FoodTypeRow: View {
+                     }
+             }
+             else {
+-                HStack(spacing: 5) {
+-                    ForEach(emojiShortcuts.indices, id: \.self) { index in
+-                        let isSelected = index == selectedEmojiIndex
+-                        let option = emojiShortcuts[index]
+-                        Text(option.emoji)
+-                            .font(.title3)
+-                            .frame(width: 40, height: 40)
+-                            .background(isSelected ? Color.gray.opacity(0.2) : Color.clear)
+-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+-                            .onTapGesture {
+-                                switch option {
+-                                case .other:
+-                                    rowTapped()
+-                                default:
+-                                    selectedDefaultAbsorptionTimeEmoji = option.emoji
+-                                    selectedEmojiIndex = index
+-                                    absorptionTime = orderedAbsorptionTimes[index]
+-                                }
+-                            }
++                // Custom (Rude55): zwei Zeilen mit je 4 Symbolen (oben schnell und mittel, unten langsam und "andere")
++                VStack(spacing: 5) {
++                    HStack(spacing: 5) {
++                        ForEach(0..<4, id: \.self) { index in
++                            shortcutButton(at: index)
++                        }
++                    }
++                    HStack(spacing: 5) {
++                        ForEach(4..<emojiShortcuts.count, id: \.self) { index in
++                            shortcutButton(at: index)
++                        }
+                     }
+                 }
+                 .onAppear {
+@@ -81,13 +73,49 @@ public struct FoodTypeRow: View {
+                 }
+             }
+         }
+-        .frame(height: 44)
++        .frame(minHeight: 44)
+         .padding(.vertical, -8)
+         .onTapGesture {
+             rowTapped()
+         }
+     }
+     
++    private func shortcutButton(at index: Int) -> some View {
++        let isSelected = index == selectedEmojiIndex
++        let option = emojiShortcuts[index]
++        return Text(option.emoji)
++            .font(.title3)
++            .frame(width: 40, height: 40)
++            .background(isSelected ? Color.gray.opacity(0.2) : Color.clear)
++            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
++            .onTapGesture {
++                switch option {
++                case .other:
++                    rowTapped()
++                default:
++                    selectedDefaultAbsorptionTimeEmoji = option.emoji
++                    selectedEmojiIndex = index
++                    if let time = defaultAbsorptionTime(for: option) {
++                        absorptionTime = time
++                    }
++                }
++            }
++    }
++    
++    /// Absorptionszeit der Gruppe (schnell, mittel, langsam), zu der das Symbol gehoert
++    private func defaultAbsorptionTime(for option: FoodEmojiShortcut) -> TimeInterval? {
++        switch option {
++        case .fast:
++            return defaultAbsorptionTimes.fast
++        case .medium:
++            return defaultAbsorptionTimes.medium
++        case .slow:
++            return defaultAbsorptionTimes.slow
++        case .other:
++            return nil
++        }
++    }
++    
+     private func didSelectEmojiInSection(_ section: Int) {
+         // only adjust if it wasn't already edited, food selected was not in other category
+         guard !absorptionTimeWasEdited, section < orderedAbsorptionTimes.count else {
+@@ -128,8 +156,12 @@ fileprivate enum FoodEmojiShortcut {
      
      static let all: [FoodEmojiShortcut] = [
          .fast(emoji: "🍭"),
 -        .medium(emoji: "🌮"),
--        .slow(emoji: "🍕"),
++        .fast(emoji: "🥤"),
 +        .medium(emoji: "🍜"),
++        .medium(emoji: "🍚"),
 +        .slow(emoji: "🥙"),
+         .slow(emoji: "🍕"),
++        .slow(emoji: "🍔"),
          .other
      ]
  }
