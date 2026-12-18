@@ -264,7 +264,7 @@ index e41841d..e8def9b 100644
 @@ -1614,7 +1733,8 @@ extension LoopDataManager {
  
          // Custom (Rude55): Faktor für den dynamischen ISF in diesem Zyklus festlegen
-         // (Resistenz-Modus: mindestens 130 %, nicht zusätzlich zum dynamischen ISF)
+         // (Resistenz-Modus: mindestens 120 %, nicht zusätzlich zum dynamischen ISF)
 -        let neuerISFFaktor = resistenzModusFaktor(dynamisch: berechneDynamischenISFFaktor(historicalGlucose: historicalGlucose ?? []))
 +        let dynamischerTeil = berechneDynamischenISFFaktor(historicalGlucose: historicalGlucose ?? [])
 +        let neuerISFFaktor = resistenzModusFaktor(dynamisch: dynamischerTeil)

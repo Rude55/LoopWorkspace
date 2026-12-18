@@ -1,0 +1,138 @@
+From 24575be24fe9d05c2735a9fb36e5876eb1aa4a4c Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Fri, 18 Dec 2026 12:41:17 +0100
+Subject: [PATCH] SMB-Begrenzung: nach 8 Auto-Boli in Folge 30 min nur
+ Temp-Basal
+
+Bild 18.12.2026: Wert stand bis ca. 10:15 flach bei ~210 (IOB 5,4 IE), Loop hat
+in der Zeit weiter dosiert (Boli 1,7 und 0,65 IE im Diagramm). Die Wirkung kam
+erst danach: Wert fiel bis 12:08 auf 77, durchs Ziel ohne Halt.
+
+Nach 8 Auto-Boli in Folge (hoechstens 10 min Abstand) laeuft 30 min ab dem
+letzten Auto-Bolus nur die Temp-Basal (wie "Nur temporaere Basalrate"), danach
+beginnt eine neue Runde. Gezaehlt werden nur Auto-Boli, die Loop selbst
+abgegeben hat und die die Pumpe bestaetigt hat. Die Zeitpunkte werden in
+UserDefaults gespeichert (Schluessel Rude55.SMBBegrenzung.Boli).
+
+Ausnahme: Mahlzeit ab 35 g -> 60 min ab dem Eintrag keine Begrenzung, vorher
+abgegebene Boli zaehlen danach nicht mit.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ Loop/Loop/Managers/LoopDataManager.swift | 86 ++++++++++++++++++++++++
+ 1 file changed, 86 insertions(+)
+
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+index 83413bd..bd5dfb4 100644
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -1230,6 +1230,85 @@ extension LoopDataManager {
+ }
+ 
+ 
++// MARK: - Custom (Rude55): SMB-Begrenzung
++//
++// Bild 18.12.2026: Bei Dauerhoch legt Loop Auto-Bolus um Auto-Bolus nach, solange der Wert noch nicht reagiert hat (das
++// Insulin wirkt erst nach ca. 1 h). Kommt die Wirkung dann, ist zu viel Insulin aktiv und der Wert faellt durchs Ziel.
++// Deshalb: Nach 8 Auto-Boli in Folge laeuft 30 min nur die Temp-Basal (wie "Nur temporaere Basalrate"), danach beginnt
++// eine neue Runde.
++// - "in Folge": zwei Auto-Boli hoechstens 10 min auseinander (ein ausgefallener Loop-Zyklus unterbricht die Folge nicht)
++// - die 30 min Pause laufen ab dem letzten Auto-Bolus der Folge
++// - gezaehlt werden nur Auto-Boli, die Loop selbst abgegeben hat und die die Pumpe bestaetigt hat (keine manuellen
++//   Boli, keine Boli per LoopFollow)
++// - Ausnahme: Mahlzeit ab 35 g -> 60 min ab dem Eintrag keine Begrenzung, vorher abgegebene Boli zaehlen danach nicht mit
++extension LoopDataManager {
++
++    fileprivate enum SMBBegrenzung {
++        static let maxInFolge = 8                               // so viele Auto-Boli in Folge ...
++        static let maxAbstand = TimeInterval(minutes: 10)       // ... bei hoechstens 10 min Abstand zum vorigen
++        static let pause = TimeInterval(minutes: 30)            // danach 30 min ab dem letzten Auto-Bolus nur Temp-Basal
++        static let mahlzeitKH: Double = 35                      // Mahlzeit ab 35 g hebt die Begrenzung auf ...
++        static let mahlzeitDauer = TimeInterval(minutes: 60)    // ... fuer 60 min ab dem Eintrag
++        static let aufbewahren = TimeInterval(hours: 3)         // so lange werden die Zeitpunkte gespeichert
++        static let key = "Rude55.SMBBegrenzung.Boli"
++    }
++
++    /// Zeitpunkte der zuletzt abgegebenen Auto-Boli (gespeichert, damit die Begrenzung auch nach einem App-Neustart gilt)
++    fileprivate var smbZeiten: [Date] {
++        get { (UserDefaults.standard.array(forKey: SMBBegrenzung.key) as? [Date]) ?? [] }
++        set { UserDefaults.standard.set(newValue, forKey: SMBBegrenzung.key) }
++    }
++
++    /// Merkt einen abgegebenen Auto-Bolus (nur aufrufen, wenn die Pumpe den Bolus bestaetigt hat)
++    fileprivate func merkeAutoBolus(units: Double?, at datum: Date) {
++        guard let units = units, units > 0 else {
++            return
++        }
++        let grenze = datum.addingTimeInterval(-SMBBegrenzung.aufbewahren)
++        smbZeiten = smbZeiten.filter { $0 >= grenze } + [datum]
++    }
++
++    /// true = die letzten Auto-Boli waren 8 in Folge und die 30 min Pause laufen noch
++    fileprivate func smbPauseAktiv() -> Bool {
++        let jetzt = now()
++
++        // Mahlzeit ab 35 g: 60 min keine Begrenzung, davor abgegebene Boli zaehlen danach nicht mehr mit
++        var zaehleAb = Date.distantPast
++        let mahlzeiten = (recentCarbEntries ?? [])
++            .filter { $0.quantity.doubleValue(for: .gram()) >= SMBBegrenzung.mahlzeitKH }
++            .map { max($0.startDate, $0.userCreatedDate ?? $0.startDate) }
++        if let mahlzeit = mahlzeiten.max() {
++            let mahlzeitEnde = mahlzeit.addingTimeInterval(SMBBegrenzung.mahlzeitDauer)
++            if jetzt < mahlzeitEnde {
++                return false
++            }
++            zaehleAb = mahlzeitEnde
++        }
++
++        // Auto-Boli in Folge zaehlen: vom letzten rueckwaerts, solange der Abstand hoechstens 10 min ist
++        let zeiten = smbZeiten.filter { $0 > zaehleAb && $0 <= jetzt }.sorted()
++        guard let letzter = zeiten.last else {
++            return false
++        }
++        var anzahl = 1
++        var spaeter = letzter
++        for zeit in zeiten.dropLast().reversed() {
++            guard spaeter.timeIntervalSince(zeit) <= SMBBegrenzung.maxAbstand else {
++                break
++            }
++            anzahl += 1
++            spaeter = zeit
++        }
++
++        guard anzahl >= SMBBegrenzung.maxInFolge, jetzt.timeIntervalSince(letzter) < SMBBegrenzung.pause else {
++            return false
++        }
++        logger.default("SMB-Begrenzung: %d Auto-Boli in Folge, nur Temp-Basal bis %{public}@", anzahl, String(describing: letzter.addingTimeInterval(SMBBegrenzung.pause)))
++        return true
++    }
++}
++
++
+ // MARK: - Custom (Rude55): Mahlzeit nach Tief
+ //
+ // Normalerweise gibt Loop erst dann zusätzliches Insulin (Auto-Bolus oder höhere Temp-Basalrate), wenn der niedrigste
+@@ -2663,6 +2742,11 @@ extension LoopDataManager {
+                 }
+             }
+ 
++            // Custom (Rude55): SMB-Begrenzung -> nach 8 Auto-Boli in Folge 30 min nur Temp-Basal
++            if effectiveDosingStrategy == .automaticBolus, smbPauseAktiv() {
++                effectiveDosingStrategy = .tempBasalOnly
++            }
++
+             // Custom (Rude55): Mahlzeit nach Tief -> Schwelle Sicherheitsgrenze statt Untergrenze Korrekturbereich
+             let mahlzeitSchwelle = mahlzeitNachTiefSchwelle()
+ 
+@@ -2777,6 +2861,8 @@ extension LoopDataManager {
+ 
+         if delegateError == nil {
+             self.recommendedAutomaticDose = nil
++            // Custom (Rude55): SMB-Begrenzung -> abgegebenen Auto-Bolus merken
++            merkeAutoBolus(units: recommendedDose.recommendation.bolusUnits, at: now())
+         }
+         
+         return delegateError
+-- 
+2.43.0
+

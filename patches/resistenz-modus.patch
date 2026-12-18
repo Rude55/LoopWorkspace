@@ -1,7 +1,7 @@
 From 043258dcc39922e4d121e067e12234a7f5e23811 Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Tue, 8 Dec 2026 22:24:36 +0100
-Subject: [PATCH] Resistenz-Modus: bei Dauerhoch trotz viel IOB 3 h mit 130 %
+Subject: [PATCH] Resistenz-Modus: bei Dauerhoch trotz viel IOB 3 h mit 120 %
  rechnen
 
 Bild 08.12.2026: Wert stundenlang 200-240 trotz 14-17 IE aktiv, Loop
@@ -9,8 +9,8 @@ erwartet einen Absturz, das Insulin wirkt kaum. Der dynamische ISF ist in
 dieser Lage aus (IOB-Deckel 15 IE), ein normaler Override zaehlt das schon
 aktive Insulin weiter voll.
 
-Erkennt Loop das Bild, rechnet es hoechstens 3 h mit 130 % Insulinbedarf
-(Faktor 0,77) ueber den Mechanismus des dynamischen ISF, auch fuer das schon
+Erkennt Loop das Bild, rechnet es hoechstens 3 h mit 120 % Insulinbedarf
+(Faktor 0,83) ueber den Mechanismus des dynamischen ISF, auch fuer das schon
 aktive Insulin. KH-Faktor bleibt gleich. Es gilt der staerkere Faktor von
 Resistenz-Modus und dynamischem ISF, nicht beide multipliziert.
 
@@ -46,7 +46,7 @@ index a2e9ae7..d047e72 100644
 +// erwartet einen Absturz und das Insulin wirkt trotzdem kaum. Der dynamische ISF war dabei aus (IOB-Deckel damals 15 IE).
 +// Ein normaler Override (z. B. 130 %) hilft hier wenig: Loop rechnet jede Dosis mit dem ISF zum Zeitpunkt der Abgabe,
 +// das schon aktive Insulin zählt also weiter voll.
-+// Deshalb: Erkennt Loop das Bild, rechnet es für höchstens 3 h mit 130 % Insulinbedarf (Faktor 0,77) über den
++// Deshalb: Erkennt Loop das Bild, rechnet es für höchstens 3 h mit 120 % Insulinbedarf (Faktor 0,83) über den
 +// Mechanismus des dynamischen ISF. Das gilt auch für das schon aktive Insulin. Der KH-Faktor bleibt gleich (wie beim
 +// dynamischen ISF). Beide werden nicht multipliziert: Es gilt der stärkere der beiden Faktoren.
 +//
@@ -68,7 +68,7 @@ index a2e9ae7..d047e72 100644
 +        static let startDauer = TimeInterval(minutes: 45)
 +        static let endeUnter: Double = 180                      // Ende ab 179 mg/dL
 +        static let maxDauer = TimeInterval(hours: 3)            // höchstens 3 h
-+        static let faktor = 1.0 / 1.3                           // 130 % Insulinbedarf -> ISF x 0,77 (24 -> 18,5)
++        static let faktor = 1.0 / 1.2                           // 120 % Insulinbedarf -> ISF x 0,83 (24 -> 20)
 +        static let trendFenster = TimeInterval(minutes: 30)
 +        static let maxAbfallStart: Double = 10                  // Start nur, wenn in 30 min höchstens 10 mg/dL gefallen
 +        static let abfallEnde: Double = 20                      // Ende bei 20 mg/dL Abfall in 30 min
@@ -102,7 +102,7 @@ index a2e9ae7..d047e72 100644
 +            && stunde < ResistenzModus.endStunde
 +    }
 +
-+    /// Faktor für diesen Zyklus: im Resistenz-Modus mindestens 130 % (0,77), sonst der dynamische ISF
++    /// Faktor für diesen Zyklus: im Resistenz-Modus mindestens 120 % (0,83), sonst der dynamische ISF
 +    fileprivate func resistenzModusFaktor(dynamisch: Double) -> Double {
 +        guard resistenzModusAktiv(at: now()) else {
 +            return dynamisch
@@ -229,7 +229,7 @@ index a2e9ae7..d047e72 100644
 +
          // Custom (Rude55): Faktor für den dynamischen ISF in diesem Zyklus festlegen
 -        let neuerISFFaktor = berechneDynamischenISFFaktor(historicalGlucose: historicalGlucose ?? [])
-+        // (Resistenz-Modus: mindestens 130 %, nicht zusätzlich zum dynamischen ISF)
++        // (Resistenz-Modus: mindestens 120 %, nicht zusätzlich zum dynamischen ISF)
 +        let neuerISFFaktor = resistenzModusFaktor(dynamisch: berechneDynamischenISFFaktor(historicalGlucose: historicalGlucose ?? []))
          if neuerISFFaktor != dynamischerISFFaktor {
              logger.default("Dynamischer ISF: Faktor %.2f (vorher %.2f)", neuerISFFaktor, dynamischerISFFaktor)
