@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 16:00:00 +0100
+Subject: [PATCH] Symbole der Absorptionszeiten: mittel Nudelsuppe, langsam
+ Doener
+
+Im Kohlenhydrate-Eintrag stehen die drei Schnellwahl-Symbole fuer die
+Absorptionszeit (schnell, mittel, langsam). Mittel (3,5 h) zeigt jetzt statt
+des Tacos eine Nudelsuppe, langsam (5,5 h) statt der Pizza einen Doener.
+Schnell bleibt die Lutscher-Variante. Die Zeiten selbst aendern sich nicht.
+Bereits gespeicherte Eintraege behalten ihr altes Symbol.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+diff --git a/LoopKit/LoopKitUI/CarbKit/FoodTypeRow.swift b/LoopKit/LoopKitUI/CarbKit/FoodTypeRow.swift
+index 034bf6c..86b7419 100644
+--- a/LoopKit/LoopKitUI/CarbKit/FoodTypeRow.swift
++++ b/LoopKit/LoopKitUI/CarbKit/FoodTypeRow.swift
+@@ -128,8 +128,8 @@ fileprivate enum FoodEmojiShortcut {
+     
+     static let all: [FoodEmojiShortcut] = [
+         .fast(emoji: "🍭"),
+-        .medium(emoji: "🌮"),
+-        .slow(emoji: "🍕"),
++        .medium(emoji: "🍜"),
++        .slow(emoji: "🥙"),
+         .other
+     ]
+ }
+-- 
+2.43.0
