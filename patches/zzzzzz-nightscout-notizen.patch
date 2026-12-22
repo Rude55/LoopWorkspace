@@ -1,0 +1,23 @@
+Nightscout: Fehlernotiz bei Fernbefehlen ohne Befehlsinhalt (kein Einmalcode, kein APNs-Schluessel)
+
+diff --git a/NightscoutService/NightscoutServiceKit/NightscoutService.swift b/NightscoutService/NightscoutServiceKit/NightscoutService.swift
+index e2f95d7..fc50db2 100644
+--- a/NightscoutService/NightscoutServiceKit/NightscoutService.swift
++++ b/NightscoutService/NightscoutServiceKit/NightscoutService.swift
+@@ -535,13 +535,9 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
+             commandDescription = remoteNotification.toRemoteAction().description
+         }
+         
+-        let notificationJSON = try JSONSerialization.data(withJSONObject: notification)
+-        let notificationJSONString = String(data: notificationJSON, encoding: .utf8) ?? ""
+-        
+-        let noteBody = """
+-        \(error.localizedDescription)
+-        \(notificationJSONString)
+-        """
++        // Custom (Rude55): den empfangenen Befehl NICHT mitschreiben. Er enthält den Einmalcode und bei
++        // LoopFollow auch den privaten APNs-Schlüssel, und Notizen sind in Nightscout und Berichten lesbar.
++        let noteBody = error.localizedDescription
+ 
+         let treatment = NightscoutTreatment(
+             timestamp: Date(),
