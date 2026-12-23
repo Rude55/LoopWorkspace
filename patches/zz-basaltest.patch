@@ -9,7 +9,7 @@ Leerzeichen, Bindestriche und Zahlen egal), gibt Loop keine Auto-Boli und keine
 Temp-Basal. Eine laufende Temp-Basal wird beendet, der Pod faehrt nur das
 Profil-Basal. Start per LoopFollow (Override) oder in Loop.
 Abbruch (Override wird beendet, Loop regelt sofort normal): Wert <= 80 oder
->= 250 mg/dL, neue KH eingetragen, spaetestens nach 6 h.
+>= 180 mg/dL, neue KH eingetragen, spaetestens nach 6 h.
 Start und Ende als Nightscout-Notiz (LoopFollow), im Hauptbildschirm
 "Basaltest bis ..." hinter Eventually.
 
@@ -44,7 +44,7 @@ index e8def9b..38ae721 100644
 +// LoopFollow (Override) oder in Loop. So lässt sich z. B. nachts prüfen, ob das Profil-Basal den Wert allein hält.
 +// Manuelle Boli und Mahlzeiten-Boli funktionieren weiter normal.
 +// Der Test endet von selbst, der Override wird dann beendet und Loop regelt sofort wieder normal:
-+// - Wert 80 mg/dL oder tiefer bzw. 250 mg/dL oder höher
++// - Wert 80 mg/dL oder tiefer bzw. 180 mg/dL oder höher
 +// - neue KH eingetragen (Essenszeit nach dem Teststart)
 +// - spätestens nach 6 h, auch wenn der Override länger eingestellt ist
 +// Endet der Override vorher (Dauer abgelaufen oder von Hand beendet), regelt Loop ab dem nächsten Zyklus normal.
@@ -54,7 +54,7 @@ index e8def9b..38ae721 100644
 +    fileprivate enum Basaltest {
 +        static let namensAnfang = "basaltest"
 +        static let untereGrenze: Double = 80                    // mg/dL, Abbruch bei Wert <= 80
-+        static let obereGrenze: Double = 250                    // mg/dL, Abbruch bei Wert >= 250
++        static let obereGrenze: Double = 180                    // mg/dL, Abbruch bei Wert >= 180
 +        static let maxDauer = TimeInterval(hours: 6)            // Sicherheitsgrenze, falls der Override länger läuft
 +        static let maxWertAlter = TimeInterval(minutes: 15)     // nur aktuelle Werte für den Abbruch nutzen
 +        static let laufendKey = "Rude55.Basaltest.Laufend"      // syncIdentifier des laufenden Tests (für Notizen)
