@@ -1,0 +1,140 @@
+Resistenz-Modus: nach Mahlzeit (2 h) oder Datenluecke (45 min) Pause statt Sperre bis unter 180
+
+diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -801,6 +801,9 @@
+ // - IOB minus Insulin für die offenen KH (COB / KH-Faktor) mindestens 2 IE, IOB unter 20 IE
+ // - kein Wert <= 70 in den letzten 2 h
+ // - nach einem Ende erst wieder, wenn der Wert zwischendurch unter 180 war (einmal pro Hoch-Phase)
++//   Ausnahmen (29.12.2026, Sperre blieb nach dem Mittagessen den ganzen Nachmittag bestehen):
++//   nach einer Mahlzeit ab 35 g 2 h Pause ab der Mahlzeit, nach einer Datenlücke 45 min Pause ab den neuen Werten.
++//   Danach gelten wieder alle Startbedingungen.
+ // Ende:
+ // - Wert unter 180 (ab 179), in 30 min um 20 mg/dL oder mehr gefallen, nach 3 h, um 22 Uhr, IOB ab 20 IE,
+ //   Wert <= 70, Override gestartet, Mahlzeit ab 35 g eingetragen, kein aktueller Wert
+@@ -823,6 +826,12 @@
+         static let mahlzeitKH: Double = 35                      // Mahlzeit ab 35 g beendet den Modus
+         static let startKey = "Rude55.ResistenzModus.Start"
+         static let sperreKey = "Rude55.ResistenzModus.Sperre"
++        static let pauseMahlzeit = TimeInterval(hours: 2)       // nach einer Mahlzeit ab 35 g: Pause statt Sperre
++        static let pauseDatenluecke = TimeInterval(minutes: 45) // nach einer Datenlücke: Pause statt Sperre
++        static let pauseBisKey = "Rude55.ResistenzModus.PauseBis"
++        static let pauseGrundKey = "Rude55.ResistenzModus.PauseGrund"
++        static let grundMahlzeit = "Pause nach Mahlzeit"
++        static let grundDatenluecke = "Pause nach Datenlücke"
+     }
+ 
+     /// Startzeit des laufenden Resistenz-Modus (gespeichert, damit die 3 h auch nach einem App-Neustart gelten)
+@@ -837,6 +846,25 @@
+         set { UserDefaults.standard.set(newValue, forKey: ResistenzModus.sperreKey) }
+     }
+ 
++    /// Ende der Pause nach einer Mahlzeit oder Datenlücke (nil = keine Pause)
++    fileprivate var resistenzModusPauseBis: Date? {
++        get { UserDefaults.standard.object(forKey: ResistenzModus.pauseBisKey) as? Date }
++        set { UserDefaults.standard.set(newValue, forKey: ResistenzModus.pauseBisKey) }
++    }
++
++    fileprivate var resistenzModusPauseGrund: String? {
++        get { UserDefaults.standard.string(forKey: ResistenzModus.pauseGrundKey) }
++        set { UserDefaults.standard.set(newValue, forKey: ResistenzModus.pauseGrundKey) }
++    }
++
++    /// Zeitpunkt der letzten Mahlzeit ab 35 g (Mahlzeit oder Eintrag, der spätere Zeitpunkt zählt)
++    fileprivate func letzteResistenzMahlzeit() -> Date? {
++        return (recentCarbEntries ?? [])
++            .filter { $0.quantity.doubleValue(for: .gram()) >= ResistenzModus.mahlzeitKH }
++            .map { max($0.startDate, $0.userCreatedDate ?? $0.startDate) }
++            .max()
++    }
++
+     fileprivate func resistenzModusAktiv(at datum: Date) -> Bool {
+         guard let start = resistenzModusStart else {
+             return false
+@@ -861,6 +889,14 @@
+         logger.default("Resistenz-Modus: Ende (%{public}@)", grund)
+     }
+ 
++    /// Beendet den Modus mit einer Pause statt der Sperre bis unter 180
++    fileprivate func pausiereResistenzModus(grund: String, pauseGrund: String, bis: Date) {
++        resistenzModusStart = nil
++        resistenzModusPauseGrund = pauseGrund
++        resistenzModusPauseBis = bis
++        logger.default("Resistenz-Modus: Ende (%{public}@), %{public}@ bis %{public}@", grund, pauseGrund, String(describing: bis))
++    }
++
+     /// Prüft im Loop-Zyklus Ende und Start des Resistenz-Modus
+     fileprivate func pruefeResistenzModus(historicalGlucose: [HistoricalGlucoseValue]) {
+         let unit = HKUnit.milligramsPerDeciliter
+@@ -888,6 +924,8 @@
+         // 1. Läuft der Modus: Ende prüfen
+         if let start = resistenzModusStart {
+             var grund: String?
++            var iobDeckel = false
++            let mahlzeitSeitStart = letzteResistenzMahlzeit().flatMap { $0 >= start ? $0 : nil }
+             if jetzt.timeIntervalSince(start) >= ResistenzModus.maxDauer {
+                 grund = "3 h vorbei"
+             } else if !tagsueber {
+@@ -902,14 +940,12 @@
+                 grund = "IOB unbekannt"
+             } else if let iob = iob, iob >= ResistenzModus.maxIOB {
+                 grund = String(format: "IOB %.1f IE", iob)
++                iobDeckel = true
+             } else if tiefInZweiStunden {
+                 grund = "Wert <= 70"
+             } else if overrideAktiv {
+                 grund = "Override gestartet"
+-            } else if (recentCarbEntries ?? []).contains(where: {
+-                max($0.startDate, $0.userCreatedDate ?? $0.startDate) >= start
+-                    && $0.quantity.doubleValue(for: .gram()) >= ResistenzModus.mahlzeitKH
+-            }) {
++            } else if mahlzeitSeitStart != nil {
+                 grund = "Mahlzeit ab 35 g"
+             }
+ 
+@@ -917,7 +953,14 @@
+                 resistenzModusGrund = nil  // Custom (Rude55): Status-Anzeige
+                 return  // läuft weiter
+             }
+-            beendeResistenzModus(grund: endeGrund)
++            if endeGrund == "kein aktueller Wert" {
++                pausiereResistenzModus(grund: endeGrund, pauseGrund: ResistenzModus.grundDatenluecke, bis: jetzt.addingTimeInterval(ResistenzModus.pauseDatenluecke))
++            } else if let mahlzeit = mahlzeitSeitStart, iobDeckel || endeGrund == "Mahlzeit ab 35 g" {
++                // auch wenn der Mahlzeitenbolus den IOB-Deckel erreicht hat, bevor die Mahlzeit geprüft wurde
++                pausiereResistenzModus(grund: endeGrund, pauseGrund: ResistenzModus.grundMahlzeit, bis: mahlzeit.addingTimeInterval(ResistenzModus.pauseMahlzeit))
++            } else {
++                beendeResistenzModus(grund: endeGrund)
++            }
+         }
+ 
+         // 2. Sperre lösen, sobald der Wert einmal unter 180 war
+@@ -926,9 +969,28 @@
+             logger.default("Resistenz-Modus: wieder bereit (Wert %.0f)", wert)
+         }
+ 
++        // Pause nach Mahlzeit oder Datenlücke: verlängern oder beenden
++        if var pauseBis = resistenzModusPauseBis {
++            if wert == nil, resistenzModusPauseGrund == ResistenzModus.grundDatenluecke {
++                pauseBis = max(pauseBis, jetzt.addingTimeInterval(ResistenzModus.pauseDatenluecke))  // zählt erst ab neuen Werten
++            }
++            if let mahlzeitEnde = letzteResistenzMahlzeit()?.addingTimeInterval(ResistenzModus.pauseMahlzeit), mahlzeitEnde > pauseBis {
++                pauseBis = mahlzeitEnde  // weitere Mahlzeit ab 35 g
++                resistenzModusPauseGrund = ResistenzModus.grundMahlzeit
++            }
++            let unter180 = wert.map { $0 < ResistenzModus.endeUnter } ?? false
++            if jetzt >= pauseBis || unter180 {
++                resistenzModusPauseBis = nil
++                resistenzModusPauseGrund = nil
++            } else {
++                resistenzModusPauseBis = pauseBis
++            }
++        }
++
+         // 3. Start prüfen (Custom (Rude55): einzeln, damit die Status-Anzeige den Grund zeigen kann)
+         guard tagsueber else { resistenzModusGrund = "Nacht"; return }
+         guard !resistenzModusGesperrt else { resistenzModusGrund = "gesperrt bis unter 180"; return }
++        guard resistenzModusPauseBis == nil else { resistenzModusGrund = resistenzModusPauseGrund ?? "Pause"; return }
+         guard !overrideAktiv else { resistenzModusGrund = "Override"; return }
+         guard !tiefInZweiStunden else { resistenzModusGrund = "Tief < 2 h"; return }
+         guard let aktuellerWert = wert else { resistenzModusGrund = "kein Wert"; return }
