@@ -1,0 +1,182 @@
+Fall-Bremse: fällt der Wert 25 in 30 min und reicht das aktive Insulin, keine Auto-Boli und höchstens Profil-Basal.
+Ende unter 15 in 30 min. Nach 30 min immer noch über 200: Bremse aus, Loop korrigiert normal.
+
+--- a/Loop/Loop/Managers/LoopDataManager.swift
++++ b/Loop/Loop/Managers/LoopDataManager.swift
+@@ -73,6 +73,11 @@
+     // Custom (Rude55): Basaltest. Override, für den der Abbruch schon ausgelöst wurde (greift dann nicht mehr)
+     private var basaltestAbgebrochenID: UUID? = nil
+ 
++    // Custom (Rude55): Fall-Bremse. true = in diesem Zyklus keine Auto-Boli und höchstens Profil-Basal.
++    // Wird in update() gesetzt (siehe "Fall-Bremse" weiter unten).
++    private var fallBremseAktiv = false
++    private var fallBremseText: String? = nil
++
+     // References to registered notification center observers
+     private var notificationObservers: [Any] = []
+     
+@@ -1077,6 +1082,9 @@
+         } else if let wert = wert, wert >= 180 {
+             kurztext = "ISF normal (\(dynamischerISFGrund ?? "?"))"
+         }
++        if fallBremseAktiv {  // Custom (Rude55): Fall-Bremse
++            kurztext = kurztext.isEmpty ? "Fall-Bremse" : kurztext + " · Fall-Bremse"
++        }
+         defaults.set(kurztext, forKey: StatusAnzeige.kurztextKey)
+         defaults.set(now(), forKey: StatusAnzeige.datumKey)
+ 
+@@ -1093,6 +1101,9 @@
+         } else if let wert = wert, wert >= 180, let grund = resistenzModusGrund {
+             teile.append("Resistenz-Modus aus (\(grund))")
+         }
++        if let bremse = fallBremseText {  // Custom (Rude55): Fall-Bremse
++            teile.append(bremse)
++        }
+         let zustand = teile.isEmpty ? "normal" : teile.joined(separator: " · ")
+ 
+         let alterZustand = defaults.string(forKey: StatusAnzeige.zustandKey)
+@@ -1375,6 +1386,109 @@
+ }
+ 
+ 
++// MARK: - Custom (Rude55): Fall-Bremse
++//
++// Bild 30.12.2026: Der Wert fiel nachts schon von 299 Richtung 245, rund 6,6 IE waren aktiv (reicht rechnerisch bis ca.
++// 60). Trotzdem gab Loop von 01:16 bis 01:41 noch 6 Auto-Boli (1,95 IE). Danach kam ein Tief.
++// Die Bremse greift, wenn beides stimmt:
++// - der Wert ist in 30 min um 25 mg/dL oder mehr gefallen (danach gilt "fällt", bis es weniger als 15 in 30 min sind)
++// - das aktive Insulin reicht nach Abzug der offenen KH rechnerisch bis zur Obergrenze des Korrekturbereichs
++// Dann: keine Auto-Boli und höchstens Profil-Basal. Basal senken oder stoppen geht weiter.
++// Ausnahme (Vorgabe Rudi): Ist der Wert 30 min nach dem Start der Bremse immer noch über 200, ist sie aus und Loop
++// korrigiert normal (nicht verstärkt). Kommt der Wert im selben Abfall auf 200 oder tiefer, greift sie wieder.
++// Gilt Tag und Nacht. Manuelle Boli und Mahlzeiten-Boli sind nicht betroffen. Fehlen Daten, ist die Bremse aus.
++extension LoopDataManager {
++
++    fileprivate enum FallBremse {
++        static let trendFenster = TimeInterval(minutes: 30)
++        static let abfallStart: Double = 25                     // Start: in 30 min um mindestens 25 mg/dL gefallen
++        static let abfallEnde: Double = 15                      // Ende: in 30 min weniger als 15 mg/dL gefallen
++        static let hochGrenze: Double = 200                     // über 200 mg/dL ...
++        static let hochDauer = TimeInterval(minutes: 30)        // ... gilt die Bremse höchstens 30 min
++        static let startKey = "Rude55.FallBremse.Start"
++        static let faelltKey = "Rude55.FallBremse.Faellt"
++    }
++
++    /// Prüft im Loop-Zyklus, ob die Fall-Bremse greift
++    fileprivate func pruefeFallBremse(historicalGlucose: [HistoricalGlucoseValue]) {
++        let unit = HKUnit.milligramsPerDeciliter
++        let jetzt = now()
++        let defaults = UserDefaults.standard
++        let vorherAktiv = fallBremseAktiv
++
++        fallBremseAktiv = false
++        fallBremseText = nil
++        defer {
++            if fallBremseAktiv != vorherAktiv {
++                logger.default("Fall-Bremse: %{public}@", fallBremseAktiv ? "an" : "aus")
++                // Empfehlung mit dem neuen Zustand neu rechnen
++                predictedGlucose = nil
++            }
++        }
++
++        // aktueller Wert (nicht älter als 15 min) und Änderung in den letzten 30 min
++        guard let letzter = historicalGlucose.last,
++              jetzt.timeIntervalSince(letzter.startDate) <= LoopCoreConstants.inputDataRecencyInterval
++        else {
++            defaults.removeObject(forKey: FallBremse.faelltKey)
++            defaults.removeObject(forKey: FallBremse.startKey)
++            return
++        }
++        let wert = letzter.quantity.doubleValue(for: unit)
++        let vergleich = letzter.startDate.addingTimeInterval(-FallBremse.trendFenster)
++        guard let frueher = historicalGlucose.last(where: { $0.startDate <= vergleich }),
++              vergleich.timeIntervalSince(frueher.startDate) <= TimeInterval(minutes: 10)
++        else {
++            defaults.removeObject(forKey: FallBremse.faelltKey)
++            defaults.removeObject(forKey: FallBremse.startKey)
++            return
++        }
++        let abfall = frueher.quantity.doubleValue(for: unit) - wert
++
++        // 1. Fällt der Wert? Start ab 25 in 30 min, Ende unter 15 in 30 min
++        let fielSchon = defaults.bool(forKey: FallBremse.faelltKey)
++        guard abfall >= (fielSchon ? FallBremse.abfallEnde : FallBremse.abfallStart) else {
++            defaults.removeObject(forKey: FallBremse.faelltKey)
++            defaults.removeObject(forKey: FallBremse.startKey)
++            return
++        }
++        defaults.set(true, forKey: FallBremse.faelltKey)
++
++        // 2. Reicht das aktive Insulin nach Abzug der offenen KH bis ins Ziel?
++        guard let iob = insulinOnBoard?.value,
++              let cob = carbsOnBoard?.value,
++              let khFaktor = carbRatioScheduleApplyingOverrideHistory?.value(at: jetzt), khFaktor > 0,
++              let isfPlan = insulinSensitivityScheduleApplyingOverrideHistory.map({ self.skaliereISFPlan($0) }),
++              let zielbereich = settings.effectiveGlucoseTargetRangeSchedule()?.quantityRange(at: jetzt)
++        else {
++            return
++        }
++        let isf = isfPlan.quantity(at: jetzt).doubleValue(for: unit)
++        let endwert = wert - (iob - cob / khFaktor) * isf
++        guard endwert <= zielbereich.upperBound.doubleValue(for: unit) else {
++            return
++        }
++
++        // 3. Nach 30 min immer noch über 200: Bremse aus, Loop korrigiert normal
++        let start: Date
++        if let gespeichert = defaults.object(forKey: FallBremse.startKey) as? Date {
++            start = gespeichert
++        } else {
++            start = jetzt
++            defaults.set(jetzt, forKey: FallBremse.startKey)
++        }
++        if wert > FallBremse.hochGrenze, jetzt.timeIntervalSince(start) >= FallBremse.hochDauer - TimeInterval(minutes: 1) {
++            fallBremseText = "Fall-Bremse aus (nach 30 min über 200)"
++            return
++        }
++
++        fallBremseAktiv = true
++        fallBremseText = "Fall-Bremse aktiv"
++        logger.default("Fall-Bremse: Wert %.0f, %.0f gefallen in 30 min, IOB %.1f, COB %.0f, rechnerisch bis %.0f", wert, abfall, iob, cob, endwert)
++    }
++}
++
++
+ // MARK: - Custom (Rude55): Mahlzeit nach Tief
+ //
+ // Normalerweise gibt Loop erst dann zusätzliches Insulin (Auto-Bolus oder höhere Temp-Basalrate), wenn der niedrigste
+@@ -2085,6 +2199,11 @@
+             predictedGlucose = nil
+         }
+ 
++        // Custom (Rude55): Fall-Bremse prüfen (nach dem ISF-Faktor, vor der Status-Anzeige)
++        if reason == .loop {
++            pruefeFallBremse(historicalGlucose: historicalGlucose ?? [])
++        }
++
+         // Custom (Rude55): Status-Anzeige (Hauptbildschirm und Notiz für Nightscout/LoopFollow)
+         if reason == .loop {
+             aktualisiereStatusAnzeige(faktor: neuerISFFaktor, dynamisch: dynamischerTeil, historicalGlucose: historicalGlucose ?? [])
+@@ -2813,6 +2932,12 @@
+                 effectiveDosingStrategy = .tempBasalOnly
+             }
+ 
++            // Custom (Rude55): Fall-Bremse -> Rechenweg "Automatischer Bolus" mit Bolus 0. Der begrenzt das Basal auf das
++            // Profil-Basal ("Nur temporäre Basalrate" dürfte bis zur maximalen Basalrate erhöhen).
++            if fallBremseAktiv {
++                effectiveDosingStrategy = .automaticBolus
++            }
++
+             // Custom (Rude55): Mahlzeit nach Tief -> Schwelle Sicherheitsgrenze statt Untergrenze Korrekturbereich
+             let mahlzeitSchwelle = mahlzeitNachTiefSchwelle()
+ 
+@@ -2838,7 +2963,8 @@
+                 self.logger.debug(" *** Glucose: %{public}@, effectiveBolusApplicationFactor: %.2f", glucose.quantity.description, effectiveBolusApplicationFactor)
+                 
+                 // If a user customizes maxPartialApplicationFactor > 1; this respects maxBolus
+-                let maxAutomaticBolus = min(iobHeadroom, maxBolus! * min(effectiveBolusApplicationFactor, 1.0))
++                // Custom (Rude55): Fall-Bremse -> kein Auto-Bolus
++                let maxAutomaticBolus = fallBremseAktiv ? 0 : min(iobHeadroom, maxBolus! * min(effectiveBolusApplicationFactor, 1.0))
+ 
+                 // Custom (Rude55): bei Mahlzeit nach Tief mindestens 40 % je Auto-Bolus (Obergrenze oben bleibt)
+                 let mahlzeitFaktor = mahlzeitSchwelle != nil
