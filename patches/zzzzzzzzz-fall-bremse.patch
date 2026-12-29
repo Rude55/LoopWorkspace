@@ -1,5 +1,6 @@
 Fall-Bremse: fällt der Wert 25 in 30 min und reicht das aktive Insulin, keine Auto-Boli und höchstens Profil-Basal.
-Ende unter 15 in 30 min. Nach 30 min immer noch über 200: Bremse aus, Loop korrigiert normal.
+Ende unter 15 in 30 min oder sofort, wenn der Wert 15 min steht oder steigt. Dann startet auch der Resistenz-Modus
+gleich wieder (Pause statt Sperre bis unter 180). Nach 30 min immer noch über 200: Bremse aus.
 
 --- a/Loop/Loop/Managers/LoopDataManager.swift
 +++ b/Loop/Loop/Managers/LoopDataManager.swift
@@ -15,7 +16,120 @@ Ende unter 15 in 30 min. Nach 30 min immer noch über 200: Bremse aus, Loop korr
      // References to registered notification center observers
      private var notificationObservers: [Any] = []
      
-@@ -1077,6 +1082,9 @@
+@@ -804,6 +809,8 @@
+ //   Ausnahmen (29.12.2026, Sperre blieb nach dem Mittagessen den ganzen Nachmittag bestehen):
+ //   nach einer Mahlzeit ab 35 g 2 h Pause ab der Mahlzeit, nach einer Datenlücke 45 min Pause ab den neuen Werten.
+ //   Danach gelten wieder alle Startbedingungen.
++//   Ausnahme (30.12.2026): Endet er, weil der Wert fällt, gibt es keine Sperre. Steht oder steigt der Wert 15 min lang,
++//   startet er gleich wieder. Die 3 h zählen dann weiter (höchstens 3 h Laufzeit pro Hoch-Phase).
+ // Ende:
+ // - Wert unter 180 (ab 179), in 30 min um 20 mg/dL oder mehr gefallen, nach 3 h, um 22 Uhr, IOB ab 20 IE,
+ //   Wert <= 70, Override gestartet, Mahlzeit ab 35 g eingetragen, kein aktueller Wert
+@@ -832,6 +839,8 @@
+         static let pauseGrundKey = "Rude55.ResistenzModus.PauseGrund"
+         static let grundMahlzeit = "Pause nach Mahlzeit"
+         static let grundDatenluecke = "Pause nach Datenlücke"
++        static let fallPauseKey = "Rude55.ResistenzModus.FallPause"
++        static let laufzeitKey = "Rude55.ResistenzModus.Laufzeit"
+     }
+ 
+     /// Startzeit des laufenden Resistenz-Modus (gespeichert, damit die 3 h auch nach einem App-Neustart gelten)
+@@ -852,6 +861,18 @@
+         set { UserDefaults.standard.set(newValue, forKey: ResistenzModus.pauseBisKey) }
+     }
+ 
++    /// Zeitpunkt, zu dem der Modus wegen eines fallenden Werts pausiert hat (nil = keine solche Pause)
++    fileprivate var resistenzModusFallPause: Date? {
++        get { UserDefaults.standard.object(forKey: ResistenzModus.fallPauseKey) as? Date }
++        set { UserDefaults.standard.set(newValue, forKey: ResistenzModus.fallPauseKey) }
++    }
++
++    /// Schon verbrauchte Laufzeit vor der Pause (zählt nach dem Neustart zu den 3 h)
++    fileprivate var resistenzModusLaufzeit: TimeInterval {
++        get { UserDefaults.standard.double(forKey: ResistenzModus.laufzeitKey) }
++        set { UserDefaults.standard.set(newValue, forKey: ResistenzModus.laufzeitKey) }
++    }
++
+     fileprivate var resistenzModusPauseGrund: String? {
+         get { UserDefaults.standard.string(forKey: ResistenzModus.pauseGrundKey) }
+         set { UserDefaults.standard.set(newValue, forKey: ResistenzModus.pauseGrundKey) }
+@@ -920,11 +941,13 @@
+         let overrideAktiv = settings.scheduleOverrideEnabled(at: jetzt)
+         let stunde = Calendar.current.component(.hour, from: jetzt)
+         let tagsueber = stunde >= ResistenzModus.startStunde && stunde < ResistenzModus.endStunde
++        let steht = wert != nil && wertStehtOderSteigt(historicalGlucose: historicalGlucose)
+ 
+         // 1. Läuft der Modus: Ende prüfen
+         if let start = resistenzModusStart {
+             var grund: String?
+             var iobDeckel = false
++            var faellt = false
+             let mahlzeitSeitStart = letzteResistenzMahlzeit().flatMap { $0 >= start ? $0 : nil }
+             if jetzt.timeIntervalSince(start) >= ResistenzModus.maxDauer {
+                 grund = "3 h vorbei"
+@@ -934,8 +957,9 @@
+                 grund = "kein aktueller Wert"
+             } else if let wert = wert, wert < ResistenzModus.endeUnter {
+                 grund = String(format: "Wert %.0f unter 180", wert)
+-            } else if let aenderung = aenderung30, aenderung <= -ResistenzModus.abfallEnde {
++            } else if let aenderung = aenderung30, aenderung <= -ResistenzModus.abfallEnde, !steht {
+                 grund = String(format: "Wert faellt, %.0f in 30 min", aenderung)
++                faellt = true
+             } else if iob == nil {
+                 grund = "IOB unbekannt"
+             } else if let iob = iob, iob >= ResistenzModus.maxIOB {
+@@ -958,6 +982,12 @@
+             } else if let mahlzeit = mahlzeitSeitStart, iobDeckel || endeGrund == "Mahlzeit ab 35 g" {
+                 // auch wenn der Mahlzeitenbolus den IOB-Deckel erreicht hat, bevor die Mahlzeit geprüft wurde
+                 pausiereResistenzModus(grund: endeGrund, pauseGrund: ResistenzModus.grundMahlzeit, bis: mahlzeit.addingTimeInterval(ResistenzModus.pauseMahlzeit))
++            } else if faellt {
++                // Pause statt Sperre: startet wieder, sobald der Wert 15 min steht oder steigt
++                resistenzModusLaufzeit = jetzt.timeIntervalSince(start)
++                resistenzModusFallPause = jetzt
++                resistenzModusStart = nil
++                logger.default("Resistenz-Modus: Pause (%{public}@)", endeGrund)
+             } else {
+                 beendeResistenzModus(grund: endeGrund)
+             }
+@@ -969,6 +999,17 @@
+             logger.default("Resistenz-Modus: wieder bereit (Wert %.0f)", wert)
+         }
+ 
++        // Pause wegen fallendem Wert: unter 180 ist die Hoch-Phase vorbei, bei einer neuen Mahlzeit gilt deren 2-h-Pause
++        if let fallPause = resistenzModusFallPause {
++            if let wert = wert, wert < ResistenzModus.endeUnter {
++                resistenzModusFallPause = nil
++            } else if let mahlzeit = letzteResistenzMahlzeit(), mahlzeit >= fallPause {
++                resistenzModusFallPause = nil
++                resistenzModusPauseGrund = ResistenzModus.grundMahlzeit
++                resistenzModusPauseBis = mahlzeit.addingTimeInterval(ResistenzModus.pauseMahlzeit)
++            }
++        }
++
+         // Pause nach Mahlzeit oder Datenlücke: verlängern oder beenden
+         if var pauseBis = resistenzModusPauseBis {
+             if wert == nil, resistenzModusPauseGrund == ResistenzModus.grundDatenluecke {
+@@ -996,7 +1037,7 @@
+         guard let aktuellerWert = wert else { resistenzModusGrund = "kein Wert"; return }
+         guard aktuellerWert >= ResistenzModus.startSchwelle else { resistenzModusGrund = "unter 180"; return }
+         guard let aenderung = aenderung30 else { resistenzModusGrund = "kein Trend"; return }
+-        guard aenderung >= -ResistenzModus.maxAbfallStart else { resistenzModusGrund = "fällt"; return }
++        guard aenderung >= -ResistenzModus.maxAbfallStart || steht else { resistenzModusGrund = "fällt"; return }
+         guard let aktuellerIOB = iob else { resistenzModusGrund = "IOB fehlt"; return }
+         guard aktuellerIOB < ResistenzModus.maxIOB else { resistenzModusGrund = "IOB ab 20"; return }
+         guard let cob = carbsOnBoard?.value else { resistenzModusGrund = "COB fehlt"; return }
+@@ -1023,7 +1064,9 @@
+         }
+ 
+         resistenzModusGrund = nil
+-        resistenzModusStart = jetzt
++        // nach einer Pause wegen fallendem Wert zählt die schon verbrauchte Laufzeit zu den 3 h
++        resistenzModusStart = resistenzModusFallPause != nil ? jetzt.addingTimeInterval(-resistenzModusLaufzeit) : jetzt
++        resistenzModusFallPause = nil
+         logger.default("Resistenz-Modus: Start (Wert %.0f, IOB %.1f, COB %.0f, Netto-IOB %.1f)", aktuellerWert, aktuellerIOB, cob, nettoIOB)
+     }
+ }
+@@ -1077,6 +1120,9 @@
          } else if let wert = wert, wert >= 180 {
              kurztext = "ISF normal (\(dynamischerISFGrund ?? "?"))"
          }
@@ -25,7 +139,7 @@ Ende unter 15 in 30 min. Nach 30 min immer noch über 200: Bremse aus, Loop korr
          defaults.set(kurztext, forKey: StatusAnzeige.kurztextKey)
          defaults.set(now(), forKey: StatusAnzeige.datumKey)
  
-@@ -1093,6 +1101,9 @@
+@@ -1093,6 +1139,9 @@
          } else if let wert = wert, wert >= 180, let grund = resistenzModusGrund {
              teile.append("Resistenz-Modus aus (\(grund))")
          }
@@ -35,7 +149,7 @@ Ende unter 15 in 30 min. Nach 30 min immer noch über 200: Bremse aus, Loop korr
          let zustand = teile.isEmpty ? "normal" : teile.joined(separator: " · ")
  
          let alterZustand = defaults.string(forKey: StatusAnzeige.zustandKey)
-@@ -1375,6 +1386,109 @@
+@@ -1375,6 +1424,136 @@
  }
  
  
@@ -47,6 +161,8 @@ Ende unter 15 in 30 min. Nach 30 min immer noch über 200: Bremse aus, Loop korr
 +// - der Wert ist in 30 min um 25 mg/dL oder mehr gefallen (danach gilt "fällt", bis es weniger als 15 in 30 min sind)
 +// - das aktive Insulin reicht nach Abzug der offenen KH rechnerisch bis zur Obergrenze des Korrekturbereichs
 +// Dann: keine Auto-Boli und höchstens Profil-Basal. Basal senken oder stoppen geht weiter.
++// Steht oder steigt der Wert 15 min lang, ist sie sofort aus und Loop korrigiert wieder voll. Auch der Resistenz-Modus
++// darf dann gleich wieder starten (tagsüber, wenn seine übrigen Bedingungen stimmen).
 +// Ausnahme (Vorgabe Rudi): Ist der Wert 30 min nach dem Start der Bremse immer noch über 200, ist sie aus und Loop
 +// korrigiert normal (nicht verstärkt). Kommt der Wert im selben Abfall auf 200 oder tiefer, greift sie wieder.
 +// Gilt Tag und Nacht. Manuelle Boli und Mahlzeiten-Boli sind nicht betroffen. Fehlen Daten, ist die Bremse aus.
@@ -60,6 +176,30 @@ Ende unter 15 in 30 min. Nach 30 min immer noch über 200: Bremse aus, Loop korr
 +        static let hochDauer = TimeInterval(minutes: 30)        // ... gilt die Bremse höchstens 30 min
 +        static let startKey = "Rude55.FallBremse.Start"
 +        static let faelltKey = "Rude55.FallBremse.Faellt"
++        static let ruheFenster = TimeInterval(minutes: 15)      // "steht oder steigt": in 15 min ...
++        static let ruheAbfall: Double = 5                       // ... insgesamt weniger als 5 mg/dL gefallen ...
++        static let ruheSchritt: Double = 3                      // ... und kein einzelner Schritt mehr als 3 mg/dL nach unten
++    }
++
++    /// true = der Wert steht oder steigt seit 15 min (ein einzelner Sprung nach oben reicht nicht)
++    fileprivate func wertStehtOderSteigt(historicalGlucose: [HistoricalGlucoseValue]) -> Bool {
++        let unit = HKUnit.milligramsPerDeciliter
++        let toleranz = TimeInterval(minutes: 2.5)
++        guard let letzter = historicalGlucose.last else {
++            return false
++        }
++        let fensterStart = letzter.startDate.addingTimeInterval(-FallBremse.ruheFenster)
++        let fenster = historicalGlucose.filter { $0.startDate >= fensterStart.addingTimeInterval(-toleranz) }
++        guard let erster = fenster.first, fenster.count >= 3,
++              erster.startDate <= fensterStart.addingTimeInterval(toleranz)
++        else {
++            return false
++        }
++        let werte = fenster.map { $0.quantity.doubleValue(for: unit) }
++        guard werte[0] - werte[werte.count - 1] < FallBremse.ruheAbfall else {
++            return false
++        }
++        return zip(werte, werte.dropFirst()).allSatisfy { $0.0 - $0.1 <= FallBremse.ruheSchritt }
 +    }
 +
 +    /// Prüft im Loop-Zyklus, ob die Fall-Bremse greift
@@ -98,9 +238,10 @@ Ende unter 15 in 30 min. Nach 30 min immer noch über 200: Bremse aus, Loop korr
 +        }
 +        let abfall = frueher.quantity.doubleValue(for: unit) - wert
 +
-+        // 1. Fällt der Wert? Start ab 25 in 30 min, Ende unter 15 in 30 min
++        // 1. Fällt der Wert? Start ab 25 in 30 min, Ende unter 15 in 30 min oder wenn er 15 min steht oder steigt
 +        let fielSchon = defaults.bool(forKey: FallBremse.faelltKey)
-+        guard abfall >= (fielSchon ? FallBremse.abfallEnde : FallBremse.abfallStart) else {
++        guard !wertStehtOderSteigt(historicalGlucose: historicalGlucose),
++              abfall >= (fielSchon ? FallBremse.abfallEnde : FallBremse.abfallStart) else {
 +            defaults.removeObject(forKey: FallBremse.faelltKey)
 +            defaults.removeObject(forKey: FallBremse.startKey)
 +            return
@@ -145,7 +286,7 @@ Ende unter 15 in 30 min. Nach 30 min immer noch über 200: Bremse aus, Loop korr
  // MARK: - Custom (Rude55): Mahlzeit nach Tief
  //
  // Normalerweise gibt Loop erst dann zusätzliches Insulin (Auto-Bolus oder höhere Temp-Basalrate), wenn der niedrigste
-@@ -2085,6 +2199,11 @@
+@@ -2085,6 +2264,11 @@
              predictedGlucose = nil
          }
  
@@ -157,7 +298,7 @@ Ende unter 15 in 30 min. Nach 30 min immer noch über 200: Bremse aus, Loop korr
          // Custom (Rude55): Status-Anzeige (Hauptbildschirm und Notiz für Nightscout/LoopFollow)
          if reason == .loop {
              aktualisiereStatusAnzeige(faktor: neuerISFFaktor, dynamisch: dynamischerTeil, historicalGlucose: historicalGlucose ?? [])
-@@ -2813,6 +2932,12 @@
+@@ -2813,6 +2997,12 @@
                  effectiveDosingStrategy = .tempBasalOnly
              }
  
@@ -170,7 +311,7 @@ Ende unter 15 in 30 min. Nach 30 min immer noch über 200: Bremse aus, Loop korr
              // Custom (Rude55): Mahlzeit nach Tief -> Schwelle Sicherheitsgrenze statt Untergrenze Korrekturbereich
              let mahlzeitSchwelle = mahlzeitNachTiefSchwelle()
  
-@@ -2838,7 +2963,8 @@
+@@ -2838,7 +3028,8 @@
                  self.logger.debug(" *** Glucose: %{public}@, effectiveBolusApplicationFactor: %.2f", glucose.quantity.description, effectiveBolusApplicationFactor)
                  
                  // If a user customizes maxPartialApplicationFactor > 1; this respects maxBolus
