@@ -246,17 +246,8 @@ jobs:
           if $(ls ./patches/* &> /dev/null); then
           git apply ./patches/* --allow-empty -v --whitespace=fix
           fi
-          # Profile (Loop and Learn), feste Version
-          curl https://raw.githubusercontent.com/loopandlearn/customization/17bacff0702cf421b4652af9b0ed304192a5f9e1/profiles/dev_profiles.patch | git apply -v --whitespace=fix
-          # Submodule Loop patches (als Dateien im Ordner loop_commits/, statt Download von github.com):
-          # Carb absorption times 0.5h / 4h / 6h
-          git apply --directory=Loop -v --whitespace=fix ./loop_commits/1-absorption-0.5h-4h-6h-c6cbef3.patch
-          # Carb absorption times 0.5h / 3.5h / 5.5h (aendert die 4h/6h von oben)
-          git apply --directory=Loop -v --whitespace=fix ./loop_commits/2-absorption-0.5h-3.5h-5.5h-8325fe9.patch
-          # Sport-Override: Temp-Basal bis 2 h
-          git apply --directory=Loop -v --whitespace=fix ./loop_commits/3-sport-override-temp-basal-2h-4992c5f.patch
-          # Sport-Override: 3 h, Niedrig-Grenze, Rundung
-          git apply --directory=Loop -v --whitespace=fix ./loop_commits/4-sport-override-3h-f4cad13.patch
+          # Profile (Loop and Learn) und die eigenen Loop-Commits liegen als zzzzzzz-1 bis -5 im Ordner patches,
+          # damit GitHub und Xcode Cloud (ci_scripts/ci_post_clone.sh) dieselben Anpassungen bauen.
           # Template for customizing submodule Loop (changes Loop app name to "CustomLoop")
           # Remove the "#" sign from the beginning of the line below to activate:
           #curl https://github.com/loopnlearn/Loop/commit/d206432b024279ef710df462b20bd464cd9682d4.patch | git apply --directory=Loop -v --whitespace=fix
