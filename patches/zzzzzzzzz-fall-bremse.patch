@@ -1,6 +1,6 @@
 Fall-Bremse: fällt der Wert 25 in 30 min und reicht das aktive Insulin, keine Auto-Boli und höchstens Profil-Basal.
 Ende unter 15 in 30 min oder sofort, wenn der Wert 15 min steht oder steigt. Dann startet auch der Resistenz-Modus
-gleich wieder (Pause statt Sperre bis unter 180). Nach 30 min immer noch über 200: Bremse aus.
+gleich wieder (Pause statt Sperre bis unter 180). Nach 60 min immer noch über 200: Bremse aus.
 
 --- a/Loop/Loop/Managers/LoopDataManager.swift
 +++ b/Loop/Loop/Managers/LoopDataManager.swift
@@ -163,7 +163,7 @@ gleich wieder (Pause statt Sperre bis unter 180). Nach 30 min immer noch über 2
 +// Dann: keine Auto-Boli und höchstens Profil-Basal. Basal senken oder stoppen geht weiter.
 +// Steht oder steigt der Wert 15 min lang, ist sie sofort aus und Loop korrigiert wieder voll. Auch der Resistenz-Modus
 +// darf dann gleich wieder starten (tagsüber, wenn seine übrigen Bedingungen stimmen).
-+// Ausnahme (Vorgabe Rudi): Ist der Wert 30 min nach dem Start der Bremse immer noch über 200, ist sie aus und Loop
++// Ausnahme (Vorgabe Rudi): Ist der Wert 60 min nach dem Start der Bremse immer noch über 200, ist sie aus und Loop
 +// korrigiert normal (nicht verstärkt). Kommt der Wert im selben Abfall auf 200 oder tiefer, greift sie wieder.
 +// Gilt Tag und Nacht. Manuelle Boli und Mahlzeiten-Boli sind nicht betroffen. Fehlen Daten, ist die Bremse aus.
 +extension LoopDataManager {
@@ -173,7 +173,7 @@ gleich wieder (Pause statt Sperre bis unter 180). Nach 30 min immer noch über 2
 +        static let abfallStart: Double = 25                     // Start: in 30 min um mindestens 25 mg/dL gefallen
 +        static let abfallEnde: Double = 15                      // Ende: in 30 min weniger als 15 mg/dL gefallen
 +        static let hochGrenze: Double = 200                     // über 200 mg/dL ...
-+        static let hochDauer = TimeInterval(minutes: 30)        // ... gilt die Bremse höchstens 30 min
++        static let hochDauer = TimeInterval(minutes: 60)        // ... gilt die Bremse höchstens 60 min
 +        static let startKey = "Rude55.FallBremse.Start"
 +        static let faelltKey = "Rude55.FallBremse.Faellt"
 +        static let ruheFenster = TimeInterval(minutes: 15)      // "steht oder steigt": in 15 min ...
@@ -263,7 +263,7 @@ gleich wieder (Pause statt Sperre bis unter 180). Nach 30 min immer noch über 2
 +            return
 +        }
 +
-+        // 3. Nach 30 min immer noch über 200: Bremse aus, Loop korrigiert normal
++        // 3. Nach 60 min immer noch über 200: Bremse aus, Loop korrigiert normal
 +        let start: Date
 +        if let gespeichert = defaults.object(forKey: FallBremse.startKey) as? Date {
 +            start = gespeichert
@@ -272,7 +272,7 @@ gleich wieder (Pause statt Sperre bis unter 180). Nach 30 min immer noch über 2
 +            defaults.set(jetzt, forKey: FallBremse.startKey)
 +        }
 +        if wert > FallBremse.hochGrenze, jetzt.timeIntervalSince(start) >= FallBremse.hochDauer - TimeInterval(minutes: 1) {
-+            fallBremseText = "Fall-Bremse aus (nach 30 min über 200)"
++            fallBremseText = "Fall-Bremse aus (nach 60 min über 200)"
 +            return
 +        }
 +
